@@ -172,8 +172,8 @@ internal class WeChatHooker : AppHooker {
         if (!isSupportedWeChatProcess(processName)) {
             return
         }
-        attachBeforeWeChatStartup(module, param.classLoader) { context, classLoader, isEarlyAttempt ->
-            installHooks(module, context, classLoader, processName, isEarlyAttempt)
+        attachBeforeWeChatStartup(module, param.classLoader) { context, classLoader, isEarlyAttempt, refreshDeviceType ->
+            installHooks(module, context, classLoader, processName, isEarlyAttempt, refreshDeviceType)
         }
     }
 
@@ -183,6 +183,7 @@ internal class WeChatHooker : AppHooker {
         classLoader: ClassLoader,
         processName: String?,
         isEarlyAttempt: Boolean,
+        refreshDeviceTypeAfterHook: Boolean,
     ): Boolean {
         val cache = DexMethodCache(module, context)
         val invalidateOnFailure = !isEarlyAttempt
@@ -212,6 +213,9 @@ internal class WeChatHooker : AppHooker {
                         TAG,
                         "WeChat :push hooked m_w2 from cache (deoptimized=$deoptimized/$total)",
                     )
+                    if (refreshDeviceTypeAfterHook) {
+                        refreshDeviceTypeIfPossible(module, cachedWorker)
+                    }
                     return@runCatching true
                 }
                 if (isEarlyAttempt) {
@@ -260,6 +264,9 @@ internal class WeChatHooker : AppHooker {
                     TAG,
                     "WeChat :push hooked m_w2 after scan (deoptimized=$deoptimized/$total)",
                 )
+                if (refreshDeviceTypeAfterHook) {
+                    refreshDeviceTypeIfPossible(module, workerProfileMethod)
+                }
                 return@runCatching true
             }
 
@@ -275,8 +282,11 @@ internal class WeChatHooker : AppHooker {
                 loginUtilClass = loginUtilClass,
                 manualAuthClass = manualAuthClass,
                 callers = resolved.callers,
-                sourceLabel = if (isEarlyAttempt) "early" else "attach",
+                sourceLabel = if (refreshDeviceTypeAfterHook) "attach" else "pre-attach",
             )
+            if (refreshDeviceTypeAfterHook) {
+                refreshDeviceTypeIfPossible(module, workerProfileMethod)
+            }
             true
         }.getOrElse {
             if (isEarlyAttempt) {
@@ -438,21 +448,40 @@ internal class WeChatHooker : AppHooker {
         }
     }
 
+    private fun refreshDeviceTypeIfPossible(module: XposedModule, workerProfileMethod: Method?) {
+        val method = workerProfileMethod ?: return
+        if (!Modifier.isStatic(method.modifiers)) return
+        if (method.parameterCount != 1 || method.parameterTypes[0] != Int::class.javaPrimitiveType) return
+        runCatching {
+            method.isAccessible = true
+            method.invoke(null, -1)
+            module.log(Log.INFO, TAG, "WeChat refreshed DEVICE_TYPE via m_w3")
+        }.onFailure { err ->
+            val cause = (err as? java.lang.reflect.InvocationTargetException)?.targetException ?: err
+            module.log(Log.WARN, TAG, "WeChat DEVICE_TYPE refresh skipped: ${cause.message}")
+        }
+    }
+
     private fun attachBeforeWeChatStartup(
         module: XposedModule,
         hostClassLoader: ClassLoader,
-        action: (context: Context, classLoader: ClassLoader, isEarlyAttempt: Boolean) -> Boolean,
+        action: (
+            context: Context,
+            classLoader: ClassLoader,
+            isEarlyAttempt: Boolean,
+            refreshDeviceTypeAfterHook: Boolean,
+        ) -> Boolean,
     ) {
         val gate = HookInstallGate()
-        val tryRun: (Context, ClassLoader, Boolean) -> Unit = { context, classLoader, isEarlyAttempt ->
+        val tryRun: (Context, ClassLoader, Boolean, Boolean) -> Unit = { context, classLoader, isEarlyAttempt, refreshDeviceType ->
             gate.tryInstall {
-                action(context, classLoader, isEarlyAttempt)
+                action(context, classLoader, isEarlyAttempt, refreshDeviceType)
             }
         }
 
         val activeApp = ZygiskRuntimeInfo.currentApplicationOnCreate.get()?.get()
         if (activeApp != null && activeApp.classLoader === hostClassLoader) {
-            tryRun(activeApp, hostClassLoader, false)
+            tryRun(activeApp, hostClassLoader, false, true)
             return
         }
 
@@ -470,7 +499,7 @@ internal class WeChatHooker : AppHooker {
                                     ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = context?.classLoader
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, false)
+                                    tryRun(context, classLoader, false, true)
                                 }
                             }
                             result
@@ -491,7 +520,7 @@ internal class WeChatHooker : AppHooker {
                                     ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = resolveInlineFenceClassLoader(chain.thisObject, context)
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, true)
+                                    tryRun(context, classLoader, true, false)
                                 }
                             }
                             chain.proceed()
@@ -513,7 +542,7 @@ internal class WeChatHooker : AppHooker {
                                     ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = delegate?.javaClass?.classLoader ?: context?.classLoader
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, true)
+                                    tryRun(context, classLoader, true, false)
                                 }
                             }
                             delegate
@@ -542,7 +571,7 @@ internal class WeChatHooker : AppHooker {
                                 val context = appContext ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = appLike?.javaClass?.classLoader ?: context?.classLoader
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, true)
+                                    tryRun(context, classLoader, false, false)
                                 }
                             }
                             chain.proceed()
@@ -567,7 +596,7 @@ internal class WeChatHooker : AppHooker {
                         val result = chain.proceed()
                         if (!gate.isInstalled && chain.thisObject is Application) {
                             val app = chain.thisObject as Context
-                            tryRun(app, app.classLoader, false)
+                            tryRun(app, app.classLoader, false, true)
                         }
                         result
                     }
@@ -587,7 +616,7 @@ internal class WeChatHooker : AppHooker {
                     if (!gate.isInstalled) {
                         val app = chain.args.firstOrNull() as? Application
                         if (app != null) {
-                            tryRun(app, app.classLoader, false)
+                            tryRun(app, app.classLoader, false, true)
                         }
                     }
                     chain.proceed()

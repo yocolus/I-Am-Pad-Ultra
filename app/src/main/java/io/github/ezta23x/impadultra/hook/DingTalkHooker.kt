@@ -38,6 +38,7 @@ internal class DingTalkHooker : AppHooker {
         private const val KEY_THIRD_PARTY_SCAN = "m_d4_scan"
         private const val KEY_THIRD_PARTY_CONF = "m_d4_conf"
         private const val KEY_GLOBAL_SCAN_URL = "m_d5_url"
+        private const val KEY_GLOBAL_SCAN_URL_LEGACY = "m_d5_url0"
 
         internal fun isGlobalPackage(packageName: String): Boolean =
             packageName.contains(GLOBAL_PACKAGE)
@@ -260,6 +261,16 @@ internal class DingTalkHooker : AppHooker {
                         }
                     }.singleOrNull()?.toDexMethod()
                 }
+                optionalFinders[KEY_GLOBAL_SCAN_URL_LEGACY] = {
+                    findMethod {
+                        matcher {
+                            modifiers(Modifier.STATIC)
+                            paramCount(0)
+                            returnType(String::class.java)
+                            usingStrings("pad_call_back.htm")
+                        }
+                    }.singleOrNull()?.toDexMethod()
+                }
             }
             val resolved = cache.findOrLoadBatch(
                 classLoader = context.classLoader,
@@ -291,6 +302,9 @@ internal class DingTalkHooker : AppHooker {
             }
             if (isGlobal) {
                 resolved.optionalMethods[KEY_GLOBAL_SCAN_URL]?.let { method ->
+                    hookGlobalScanLoginUrl(module, method)
+                }
+                resolved.optionalMethods[KEY_GLOBAL_SCAN_URL_LEGACY]?.let { method ->
                     hookGlobalScanLoginUrl(module, method)
                 }
             }
