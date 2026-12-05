@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>I'm Pad Ultra</title>
+  <link rel="icon" href="data:," />
   <style>
     :root {
       color-scheme: light dark;
@@ -689,6 +690,7 @@
         const { pkg, userId } = parsed;
         const inst = installedMap.get(key);
         const installed = previewMode ? (userId === 0 && KNOWN_MAP.has(pkg)) : Boolean(inst);
+        if (!installed && !selectedSet.has(key)) continue;
         const cls = classifyKnown(pkg);
         const displayName =
           (inst ? inst.label : null) ||
@@ -947,6 +949,9 @@
 
       const hints = new Map();
       const parsedSet = new Set();
+      const canPruneUninstalled = execOk && !previewMode && installedMap.size > 0;
+      const staleKeys = [];
+
       if (useDefault) {
         let added = false;
         for (const [key, inst] of installedMap.entries()) {
@@ -955,7 +960,7 @@
             added = true;
           }
         }
-        if (!added) {
+        if (!added && !canPruneUninstalled) {
           parsedSet.add("com.tencent.mobileqq@0");
         }
       } else {
@@ -971,25 +976,67 @@
             }
             if (!matchedAny) {
               const fallbackKey = makeKey(entry.pkg, 0);
-              parsedSet.add(fallbackKey);
-              if (entry.hint) hints.set(fallbackKey, entry.hint);
+              if (canPruneUninstalled) {
+                staleKeys.push(fallbackKey);
+              } else {
+                parsedSet.add(fallbackKey);
+                if (entry.hint) hints.set(fallbackKey, entry.hint);
+              }
             }
           } else {
             const key = makeKey(entry.pkg, entry.userScope);
-            parsedSet.add(key);
-            if (entry.hint) hints.set(key, entry.hint);
+            if (canPruneUninstalled && !installedMap.has(key)) {
+              staleKeys.push(key);
+            } else {
+              parsedSet.add(key);
+              if (entry.hint) hints.set(key, entry.hint);
+            }
           }
         }
       }
 
+      let prunedPersisted = false;
+      if (!useDefault && canPruneUninstalled && staleKeys.length > 0) {
+        const persistArgs = ["'# I'\\''m Pad Ultra Zygisk scope'"];
+        for (const key of parsedSet) {
+          if (!isValidKey(key)) continue;
+          const h = hints.get(key);
+          persistArgs.push("'" + (h ? key + "=" + h : key) + "'");
+        }
+        const pruneLines = [
+          'PERSIST="/data/adb/impad_ultra_scope.conf"',
+          'TMP_PERSIST="/data/adb/.impad_ultra_scope.conf.tmp"',
+          "printf '%s\\n' " + persistArgs.join(" ") + ' > "$TMP_PERSIST" || exit 1',
+          'chown 0:0 "$TMP_PERSIST" 2>/dev/null || true',
+          'chmod 0644 "$TMP_PERSIST"',
+          'chcon u:object_r:system_file:s0 "$TMP_PERSIST" 2>/dev/null || true',
+          'mv -f "$TMP_PERSIST" "$PERSIST" || exit 1',
+          'for dir in /data/adb/modules/impad_ultra_zygisk /data/adb/modules_update/impad_ultra_zygisk; do',
+          '  if [ -d "$dir" ]; then',
+          '    TMP="$dir/.scope.conf.tmp"',
+          '    cp -f "$PERSIST" "$TMP" || exit 1',
+          '    chown 0:0 "$TMP" 2>/dev/null || true',
+          '    chmod 0644 "$TMP"',
+          '    chcon u:object_r:system_file:s0 "$TMP" 2>/dev/null || true',
+          '    mv -f "$TMP" "$dir/scope.conf" || exit 1',
+          '  fi',
+          'done',
+          'printf "PRUNED_OK\\n"',
+        ];
+        const pruneRes = await ksuExec(pruneLines.join("\n"));
+        prunedPersisted = pruneRes.errno === 0 && pruneRes.stdout.includes("PRUNED_OK");
+      }
+
       selectedSet = parsedSet;
-      savedBaselineSet = new Set(parsedSet);
+      savedBaselineSet = prunedPersisted ? new Set(parsedSet) : new Set([...parsedSet, ...staleKeys]);
       savedHints = hints;
       rebuildSections();
       renderList();
 
       if (!execOk || previewMode) {
         showBanner("未检测到 KernelSU WebUI 完整接口，当前以默认列表预览。", "warn");
+      } else if (staleKeys.length > 0 && prunedPersisted) {
+        showBanner("已自动清理 " + staleKeys.length + " 个已卸载应用的勾选记录", "ok");
       }
     }
 
@@ -1117,7 +1164,7 @@
             "for key in " + newlyDisabledKeys.join(" ") + "; do",
             '  pkg="${key%@*}"; uid="${key#*@}"',
             '  cdir="/data/user/$uid/$pkg/code_cache"',
-            '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta',
+            '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_log',
             "done"
           );
         }
@@ -1269,6 +1316,49 @@
             '  cat "$CONF"',
             'else',
             '  echo "(not found)"',
+            'fi',
+            'echo "--- scoped app state ---"',
+            'if [ -n "$CONF" ]; then',
+            '  while IFS= read -r raw_line; do',
+            '    line=$(printf "%s" "$raw_line" | tr -d "\\r" | sed "s/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//")',
+            '    [ -n "$line" ] || continue',
+            '    target="${line%%=*}"',
+            '    case "$target" in',
+            '      *@*) pkg="${target%@*}"; uid="${target#*@}" ;;',
+            '      *) pkg="$target"; uid="0" ;;',
+            '    esac',
+            '    [ "$uid" = "all" ] && uid="0"',
+            '    echo "[${pkg}@${uid}]"',
+            '    PIDS=$(pidof "$pkg" 2>/dev/null || true)',
+            '    echo "  pids: ${PIDS:-none}"',
+            '    BASE="/data/user/${uid}/${pkg}"',
+            '    META="${BASE}/code_cache/.oat_profile_meta"',
+            '    if [ -f "$META" ]; then',
+            '      SZ=$(wc -c < "$META" 2>/dev/null | tr -d " ")',
+            '      FP=$(grep "^_fp=" "$META" 2>/dev/null | head -1 | cut -d= -f2-)',
+            '      KEYS=$(grep -v "^#" "$META" 2>/dev/null | grep "=" | cut -d= -f1 | grep -v "^_fp$" | tr "\\n" "," | sed "s/,$//")',
+            '      echo "  cache: present (${SZ:-?}B) fp=${FP:-none} keys=${KEYS:-none}"',
+            '    else',
+            '      echo "  cache: missing"',
+            '    fi',
+            '    TINKER="${BASE}/tinker"',
+            '    if [ -d "$TINKER" ]; then',
+            '      PDIRS=$(ls -1 "$TINKER" 2>/dev/null | grep "^patch-" | tr "\\n" "," | sed "s/,$//")',
+            '      PINFO="no"; [ -f "$TINKER/patch.info" ] && PINFO="yes"',
+            '      echo "  tinker: dir=present patch.info=${PINFO} patches=${PDIRS:-none}"',
+            '    else',
+            '      echo "  tinker: none"',
+            '    fi',
+            '    DLOG="${BASE}/code_cache/.oat_profile_log"',
+            '    if [ -f "$DLOG" ]; then',
+            '      echo "  startup_log (tail 35):"',
+            '      tail -n 35 "$DLOG" 2>/dev/null | sed "s/^/    /"',
+            '    else',
+            '      echo "  startup_log: missing"',
+            '    fi',
+            '  done < "$CONF"',
+            'else',
+            '  echo "(no scope.conf)"',
             'fi',
             'echo "--- recent module logs (tail 80) ---"',
             'LOGS=$(logcat -d -v time -s ImpPad:V ImpZygiskEntry:V ArtHookBridge:V ArtHookBridgeRuntime:V EmbeddedHook:V ModuleActivator:V DexMethodCache:V ImPadCow:V io.github.ezta23x.impadultra.WeChat:V io.github.ezta23x.impadultra.QQ:V io.github.ezta23x.impadultra.PDD:V io.github.ezta23x.impadultra.XHS:V io.github.ezta23x.impadultra.WeWork:V io.github.ezta23x.impadultra.CustomWeWork:V io.github.ezta23x.impadultra.DingTalk:V 2>/dev/null | grep -v "^--------- beginning of " | tail -n 80 || true)',

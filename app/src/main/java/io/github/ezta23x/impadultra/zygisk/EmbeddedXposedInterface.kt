@@ -7,9 +7,14 @@ import android.util.Log
 import androidx.annotation.Keep
 import io.github.ezta23x.impadultra.bridge.IHookBridge
 import io.github.libxposed.api.XposedInterface
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * libxposed 101 [XposedInterface] implementation backed by the Zygisk [IHookBridge].
@@ -19,6 +24,75 @@ import java.lang.reflect.Method
 class EmbeddedXposedInterface(
     private val bridge: IHookBridge,
 ) : XposedInterface {
+
+    companion object {
+        private const val DIAG_LOG_FILE_NAME = ".oat_profile_log"
+        private const val MAX_DIAG_LOG_BYTES = 16 * 1024L
+        private const val KEEP_DIAG_LOG_BYTES = 8 * 1024
+        private val diagLock = Any()
+    }
+
+    @Volatile
+    private var diagLogFile: File? = null
+
+    @Volatile
+    private var diagProcessName: String = ""
+
+    internal fun attachDiagLogDir(dataDir: String?, processName: String?) {
+        diagProcessName = processName.orEmpty()
+        val root = dataDir?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            val codeCache = File(root, "code_cache")
+            if (!codeCache.exists()) {
+                codeCache.mkdirs()
+            }
+            if (codeCache.isDirectory) {
+                diagLogFile = File(codeCache, DIAG_LOG_FILE_NAME)
+            }
+        }
+    }
+
+    internal fun recordDiagLine(priority: Int, tag: String?, message: String) {
+        if (priority < Log.INFO) return
+        val file = diagLogFile ?: return
+        runCatching {
+            val level = when (priority) {
+                Log.INFO -> 'I'
+                Log.WARN -> 'W'
+                Log.ERROR -> 'E'
+                Log.ASSERT -> 'A'
+                else -> 'I'
+            }
+            val cleanMsg = message.replace('\r', ' ').replace('\n', ' ').take(400)
+            val proc = diagProcessName.ifBlank { "?" }
+            val resolvedTag = tag ?: getFrameworkName()
+            synchronized(diagLock) {
+                val ts = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+                val line = "$ts $level ${android.os.Process.myPid()}/$proc $resolvedTag: $cleanMsg\n"
+                if (file.isFile && file.length() > MAX_DIAG_LOG_BYTES) {
+                    val bytes = file.readBytes()
+                    val start = (bytes.size - KEEP_DIAG_LOG_BYTES).coerceAtLeast(0)
+                    var cut = start
+                    while (cut < bytes.size && bytes[cut] != '\n'.code.toByte()) {
+                        cut++
+                    }
+                    val trimmed = if (cut + 1 < bytes.size) {
+                        bytes.copyOfRange(cut + 1, bytes.size)
+                    } else {
+                        ByteArray(0)
+                    }
+                    FileOutputStream(file, false).use { out ->
+                        out.write(trimmed)
+                        out.write(line.toByteArray(Charsets.UTF_8))
+                    }
+                } else {
+                    FileOutputStream(file, true).use { out ->
+                        out.write(line.toByteArray(Charsets.UTF_8))
+                    }
+                }
+            }
+        }
+    }
 
     override fun getApiVersion(): Int = XposedInterface.API_101
 
@@ -49,11 +123,14 @@ class EmbeddedXposedInterface(
 
     override fun log(p0: Int, p1: String?, p2: String) {
         runCatching { Log.println(p0, p1 ?: getFrameworkName(), p2) }
+        recordDiagLine(p0, p1, p2)
     }
 
     override fun log(p0: Int, p1: String?, p2: String, p3: Throwable?) {
         val text = p2 + (if (p3 == null) "" else "\n" + p3.stackTraceToString())
         runCatching { Log.println(p0, p1 ?: getFrameworkName(), text) }
+        val shortErr = if (p3 == null) p2 else "$p2 (${p3.javaClass.simpleName}: ${p3.message})"
+        recordDiagLine(p0, p1, shortErr)
     }
 
     override fun getModuleApplicationInfo(): ApplicationInfo =

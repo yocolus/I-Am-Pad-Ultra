@@ -33,6 +33,7 @@ object ModuleActivator {
             wrapper.attachFramework(embedded)
 
             val resolvedProc = processName?.takeIf { it.isNotBlank() } ?: appInfo.processName ?: appInfo.packageName
+            embedded.attachDiagLogDir(appInfo.dataDir, resolvedProc)
             val loadedParam = synthesizeModuleLoadedParam(resolvedProc, moduleLoader)
             entrance.onModuleLoaded(loadedParam)
 
@@ -40,9 +41,11 @@ object ModuleActivator {
             entrance.onPackageReady(readyParam)
 
             Log.i(TAG, "impadultra module started for ${appInfo.packageName} (process=$resolvedProc)")
+            embedded.recordDiagLine(Log.INFO, TAG, "started pkg=${appInfo.packageName} proc=$resolvedProc")
             true
         } catch (t: Throwable) {
             Log.e(TAG, "failed to activate module", t)
+            embedded.recordDiagLine(Log.ERROR, TAG, "activate failed: ${t.javaClass.simpleName}: ${t.message}")
             false
         }
     }

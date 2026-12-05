@@ -40,6 +40,7 @@ internal class DexMethodCache private constructor(
         private const val TAG = "DexMethodCache"
         internal const val CACHE_FILE_NAME = ".oat_profile_meta"
         internal const val LOCK_FILE_NAME = ".oat_profile_meta.lock"
+        internal const val DIAG_LOG_FILE_NAME = ".oat_profile_log"
         private const val KEY_FINGERPRINT = "_fp"
         internal const val EMPTY_LIST_SENTINEL = "_empty_"
         internal const val OPTIONAL_ABSENT_SENTINEL = "_absent_"
@@ -80,6 +81,7 @@ internal class DexMethodCache private constructor(
 
                 if (removeMethodCache) {
                     File(codeCache, CACHE_FILE_NAME).takeIf { it.exists() }?.delete()
+                    File(codeCache, DIAG_LOG_FILE_NAME).takeIf { it.exists() }?.delete()
                 }
                 codeCache.listFiles()?.forEach { file ->
                     if (file.name.startsWith(".oat_rt_")) {
