@@ -470,6 +470,7 @@
     let savedDiagLogEnabled = false;
     let userMetaMap = new Map([[0, "主空间"]]);
     let installedMap = new Map();
+    let detectedCustomFamilies = new Map();
     let runtimeStateMap = new Map();
     let enumeratedUsers = new Set();
     let allUsersEnumerated = false;
@@ -537,6 +538,13 @@
       const fam = CLONE_FAMILIES.find((item) => matchesPackageFamily(pkg, item.needle));
       if (fam) {
         return { kind: "clone", order: fam.order, fallbackName: fam.label + " 分身" };
+      }
+      const detected = detectedCustomFamilies.get(pkg);
+      if (detected === "wework") {
+        return { kind: "detected", order: 13, fallbackName: pkg, badgeText: "企微定制" };
+      }
+      if (detected === "dingtalk") {
+        return { kind: "detected", order: 14, fallbackName: pkg, badgeText: "钉钉定制" };
       }
       return null;
     }
@@ -821,6 +829,18 @@
           '  UIDS=$(for d in /data/user/*; do [ -d "$d" ] && b=${d##*/} && printf "%s\\n" "$b" | grep -Eq "^[0-9]+$" && printf "%s\\n" "$b"; done | sort -nu)',
           'fi',
           '[ -n "$UIDS" ] || UIDS="0"',
+          'for so in /data/app/*/*/lib/*/libweworklocal_framework.so /data/app/*/*/lib/*/libwework_framework.so /data/app/*/lib/*/libweworklocal_framework.so /data/app/*/lib/*/libwework_framework.so; do',
+          '  [ -f "$so" ] || continue',
+          '  dir="${so%/lib/*}"',
+          '  base="${dir##*/}"',
+          '  printf "__SIG__:wework:%s\\n" "${base%%-*}"',
+          'done',
+          'dumpsys package r 2>/dev/null | grep -Eo \'[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+/(com\\.tencent\\.wework\\.(launch\\.(WwMainActivity|WwSplashActivity|LaunchSplashActivity|AppSchemeLaunchActivity)|login\\.controller\\.LoginWxAuthActivity)|com\\.alibaba\\.android\\.(rimet\\.biz\\.(LaunchHomeActivity|SplashActivity|home\\.activity\\.HomeActivity)|user\\.login\\.SignUpWithPwdActivity))\' | sort -u | while IFS=/ read -r spkg scls; do',
+          '  case "$scls" in',
+          '    com.tencent.wework.*) printf "__SIG__:wework:%s\\n" "$spkg" ;;',
+          '    com.alibaba.android.*) printf "__SIG__:dingtalk:%s\\n" "$spkg" ;;',
+          '  esac',
+          'done',
           'for uid in $UIDS; do',
           '  printf "__USER__:%s\\n" "$uid"',
           '  pm list packages --user "$uid" -3 2>/dev/null || cmd package list packages --user "$uid" -3 2>/dev/null || true',
@@ -841,10 +861,23 @@
           const discoveredUids = new Set();
           const okUids = new Set();
           const nextRuntimeState = new Map();
+          const nextDetectedFamilies = new Map();
 
           for (const rawLine of res.stdout.replace(/\r/g, "").split("\n")) {
             const line = rawLine.trim();
             if (!line) continue;
+            if (line.startsWith("__SIG__:")) {
+              const rest = line.slice(8);
+              const sep = rest.indexOf(":");
+              if (sep > 0) {
+                const family = rest.slice(0, sep).trim();
+                const sigPkg = rest.slice(sep + 1).trim();
+                if ((family === "wework" || family === "dingtalk") && isValidPkg(sigPkg)) {
+                  nextDetectedFamilies.set(sigPkg, family);
+                }
+              }
+              continue;
+            }
             if (line.startsWith("__USERMETA__:")) {
               const rest = line.slice(13);
               const sep = rest.indexOf(":");
@@ -889,7 +922,7 @@
             okUids.add(currentUid);
             const key = makeKey(pkg, currentUid);
             if (seenKeys.has(key)) continue;
-            if (!inSystem || classifyKnown(pkg) !== null || configuredPkgs.has(pkg)) {
+            if (!inSystem || classifyKnown(pkg) !== null || nextDetectedFamilies.has(pkg) || configuredPkgs.has(pkg)) {
               seenKeys.add(key);
               uniquePkgs.add(pkg);
               rawInstances.push({ key, pkg, userId: currentUid });
@@ -897,6 +930,7 @@
           }
 
           probedRuntimeState = nextRuntimeState;
+          detectedCustomFamilies = nextDetectedFamilies;
           if (rawInstances.length > 0) {
             const labels = new Map();
             queryPackageLabels([...uniquePkgs], labels);
@@ -919,6 +953,7 @@
       }
 
       if (window.ksu && typeof window.ksu.listPackages === "function") {
+        detectedCustomFamilies = new Map();
         try {
           const userPkgs = parseKsuList(window.ksu.listPackages("user"));
           const systemPkgs = parseKsuList(window.ksu.listPackages("system"));
@@ -966,6 +1001,7 @@
       }
 
       previewMode = true;
+      detectedCustomFamilies = new Map();
       userMetaMap = new Map([[0, "主空间"]]);
       runtimeStateMap = new Map();
       enumeratedUsers = new Set();
@@ -1009,6 +1045,8 @@
         }
         if (cls?.kind === "clone") {
           badges.push({ text: "改包分身", cls: "badge-clone" });
+        } else if (cls?.kind === "detected" && cls.badgeText) {
+          badges.push({ text: cls.badgeText, cls: "badge-clone" });
         }
         if (!installed) {
           badges.push({ text: "未安装", cls: "badge-muted" });

@@ -183,12 +183,32 @@ class HookEntranceTest {
         )
         assertTrue(
             entrance.findHooker(
+                fakePackageParam("com.custom.ding", SyntheticClassLoader("com.alibaba.android.rimet.biz.LaunchHomeActivity")),
+            ) is DingTalkHooker,
+        )
+        assertTrue(
+            entrance.findHooker(
                 fakePackageParam("com.clone.pdd", SyntheticClassLoader("com.xunmeng.pinduoduo.ui.activity.HomeActivity")),
             ) is PddHooker,
         )
         assertTrue(
             entrance.findHooker(
                 fakePackageParam("com.clone.wecom", SyntheticClassLoader("com.tencent.wework.common.utils.WwUtil")),
+            ) is CustomWeWorkHooker,
+        )
+        assertTrue(
+            entrance.findHooker(
+                fakePackageParam("com.sinopec.wecom", SyntheticClassLoader("com.tencent.wework.launch.WwApplication")),
+            ) is CustomWeWorkHooker,
+        )
+        assertTrue(
+            entrance.findHooker(
+                fakePackageParam("com.sinopec.wecom2", SyntheticClassLoader("com.tencent.weworklocal.foundation.impl.WeworkServiceImpl")),
+            ) is CustomWeWorkHooker,
+        )
+        assertTrue(
+            entrance.findHooker(
+                fakePackageParam("com.sinopec.wecom3", SyntheticClassLoader("com.tencent.weworklocal.foundation.logic.Application")),
             ) is CustomWeWorkHooker,
         )
         assertNull(

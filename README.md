@@ -17,7 +17,7 @@
 
 - **保留真机环境**：全部支持应用均不修改 `Build.MODEL` 等机型参数，保留原生手机排版、屏幕密度与设备硬件标识。
 - **Zygisk / LSPosed 双模式**：一套代码同时提供免框架 Zygisk 模块与 LSPosed 模块，Zygisk 版纯内存加载、未启用应用即刻卸载放行。
-- **多应用与多开分身**：原生适配 13 款主流及政企应用与多开分身，支持按用户空间独立开关主空间与双开分身。
+- **多应用与多开分身**：原生适配 13 款主流及政企应用与多开分身，支持按特征自动识别其余企微私有化与专属钉钉定制端，并按用户空间独立开关主空间与双开分身。
 - **低侵入与自动缓存**：主流机型 QQ / TIM 走零 Hook 路径；需要解析混淆方法的宿主仅在首次冷启动或更新后扫描并缓存。
 
 ---
@@ -55,7 +55,7 @@
 | **钉钉** | `com.alibaba.android.rimet` / `com.alibaba.dingtalk.global` | `9.0.10` / `9.0.110` | 国内版与国际版（DingTalk）均支持 |
 | **小红书** | `com.xingin.xhs` | `9.54.1` | 平板协同登录 |
 | **拼多多** | `com.xunmeng.pinduoduo` | `8.34.0` | 仅作用于主进程 |
-| **政企定制端** | `com.airchina.wecompro` / `com.zwfw.YueZhengYi` / `com.cscec.portal` / `cn.powerchina.pact` / `com.tencent.weworklocal` | — | 国航之翼、粤政易、中建门户、中电建、交建通 |
+| **政企定制端** | `com.airchina.wecompro` / `com.zwfw.YueZhengYi` / `com.cscec.portal` / `cn.powerchina.pact` / `com.tencent.weworklocal` 等 | — | 国航之翼、粤政易、中建门户、中电建、交建通；其余企微私有化及专属钉钉定制端自动特征适配（Zygisk WebUI 自动归入兼容列表，LSPosed 勾选作用域即可生效） |
 
 ---
 

@@ -188,6 +188,20 @@ init_default_scope() {
   fi
   [ -n "$user_ids" ] || user_ids="0"
 
+  sig_file="${TMPDIR:-/data/local/tmp}/impad_sig_pkgs.$$.list"
+  rm -f "$sig_file"
+  {
+    for so in /data/app/*/*/lib/*/libweworklocal_framework.so /data/app/*/*/lib/*/libwework_framework.so /data/app/*/lib/*/libweworklocal_framework.so /data/app/*/lib/*/libwework_framework.so; do
+      [ -f "$so" ] || continue
+      dir="${so%/lib/*}"
+      base="${dir##*/}"
+      printf '%s\n' "${base%%-*}"
+    done
+    dumpsys package r 2>/dev/null |
+      grep -Eo '[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+/(com\.tencent\.wework\.(launch\.(WwMainActivity|WwSplashActivity|LaunchSplashActivity|AppSchemeLaunchActivity)|login\.controller\.LoginWxAuthActivity)|com\.alibaba\.android\.(rimet\.biz\.(LaunchHomeActivity|SplashActivity|home\.activity\.HomeActivity)|user\.login\.SignUpWithPwdActivity))' |
+      sed 's|/.*||'
+  } | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' | sort -u > "$sig_file" || true
+
   count=0
   for uid in $user_ids; do
     pkg_candidates=$(
@@ -202,11 +216,15 @@ init_default_scope() {
       )
     fi
 
+    valid_pkgs=$(printf '%s\n' "$pkg_candidates" | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' | sort -u)
     matched=$(
-      printf '%s\n' "$pkg_candidates" |
-        grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' |
-        grep -E '(^|[._])(com\.tencent\.mobileqq|com\.tencent\.tim|com\.tencent\.mm|com\.tencent\.wework|com\.tencent\.weworklocal|com\.alibaba\.android\.rimet|com\.alibaba\.dingtalk\.global|com\.xingin\.xhs|com\.xunmeng\.pinduoduo|com\.airchina\.wecompro|com\.zwfw\.YueZhengYi|com\.cscec\.portal|cn\.powerchina\.pact)($|[^A-Za-z])' |
-        sort -u
+      {
+        printf '%s\n' "$valid_pkgs" |
+          grep -E '(^|[._])(com\.tencent\.mobileqq|com\.tencent\.tim|com\.tencent\.mm|com\.tencent\.wework|com\.tencent\.weworklocal|com\.alibaba\.android\.rimet|com\.alibaba\.dingtalk\.global|com\.xingin\.xhs|com\.xunmeng\.pinduoduo|com\.airchina\.wecompro|com\.zwfw\.YueZhengYi|com\.cscec\.portal|cn\.powerchina\.pact)($|[^A-Za-z])'
+        if [ -s "$sig_file" ]; then
+          printf '%s\n' "$valid_pkgs" | grep -Fxf "$sig_file" || true
+        fi
+      } | sort -u
     )
     for pkg in $matched; do
       [ "$pkg" = "io.github.ezta23x.impadultra" ] && continue
@@ -214,6 +232,7 @@ init_default_scope() {
       count=$((count + 1))
     done
   done
+  rm -f "$sig_file"
 
   if [ "$count" -eq 0 ]; then
     printf '%s\n' 'com.tencent.mobileqq@0' >> "$out_conf"

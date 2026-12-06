@@ -214,7 +214,11 @@ internal class DingTalkHooker : AppHooker {
             isGlobalPackage(packageName)
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
-        classLoader.hasAnyClass("com.alibaba.android.rimet.LauncherApplication")
+        classLoader.hasAnyClass(
+            "com.alibaba.android.rimet.LauncherApplication",
+            "com.alibaba.android.rimet.biz.LaunchHomeActivity",
+            "com.alibaba.android.dingtalkbase.foldable.FoldableUtil",
+        )
 
     override fun hook(
         module: XposedModule,

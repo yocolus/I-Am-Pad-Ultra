@@ -7,9 +7,11 @@ body:
     attributes:
       value: |
         欢迎提交新应用适配申请！
-        > **前提说明**：本模块仅能适配**官方本身在真实平板上支持「手机 + 平板同时在线」**的应用。若目标应用的服务端策略本身不支持平板端共存，模块无法突破服务端互踢限制。
+        > **前提说明**：
+        > 1. 本模块仅能适配**官方本身在真实平板上支持「手机 + 平板同时在线」**的应用。若目标应用的服务端策略本身不支持平板端共存，模块无法突破服务端互踢限制。
+        > 2. 绝大多数**企微私有化定制端 / 专属钉钉定制端**已支持按特征自动识别与通用兜底（Zygisk 模式可在 WebUI 自动归入兼容列表，LSPosed 模式直接勾选该应用作用域并重启即可生效）；建议先实测确认无效后再提交本表。
 
-        Welcome! Please note that this module can only adapt apps whose **official tablet client natively supports simultaneous phone + tablet login**.
+        Welcome! Please note that this module only adapts apps with native tablet co-login support. Most custom WeCom private-cloud and exclusive DingTalk clients are already auto-adapted by signature (auto-discovered in Zygisk WebUI; select them in LSPosed scope to enable)—please test them first before requesting.
 
   - type: input
     id: app_name

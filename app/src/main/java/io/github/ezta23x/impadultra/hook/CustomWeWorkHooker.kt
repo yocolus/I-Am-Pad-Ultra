@@ -36,7 +36,9 @@ internal class CustomWeWorkHooker : AppHooker {
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
         classLoader.hasAnyClass(
             "com.tencent.wework.common.utils.WwUtil",
+            "com.tencent.wework.launch.WwApplication",
             "com.tencent.weworklocal.foundation.impl.WeworkServiceImpl",
+            "com.tencent.weworklocal.foundation.logic.Application",
         )
 
     override fun hook(
@@ -64,7 +66,27 @@ internal class CustomWeWorkHooker : AppHooker {
                                 "isPadWhiteListFromLocal", "isPadBlackListFromLocal",
                             )
                         }
-                    }.single().toDexMethod()
+                    }.singleOrNull()?.toDexMethod()
+                        ?: findMethod {
+                            searchPackages("com.tencent.wework.common.utils")
+                            matcher {
+                                declaredClass("com.tencent.wework.common.utils.WwUtil")
+                                returnType(Boolean::class.javaPrimitiveType!!)
+                                paramCount(0)
+                                modifiers(Modifier.STATIC)
+                                usingStrings("isPadJudge confirm no pad")
+                            }
+                        }.singleOrNull()?.toDexMethod()
+                        ?: findMethod {
+                            searchPackages("com.tencent.wework.common.utils")
+                            matcher {
+                                declaredClass("com.tencent.wework.common.utils.WwUtil")
+                                name("isPad")
+                                returnType(Boolean::class.javaPrimitiveType!!)
+                                paramCount(0)
+                                modifiers(Modifier.STATIC)
+                            }
+                        }.single().toDexMethod()
                 }
                 true
             }.getOrElse { err ->
@@ -72,7 +94,8 @@ internal class CustomWeWorkHooker : AppHooker {
                 false
             }
             // Also hook WeworkServiceImpl.isAndroidPad* (needed by WeWork Local independent-Pad QR
-            // getDeviceType() -> 0x00020003), and include isPad() as fallback if WwUtil lookup failed.
+            // getDeviceType() -> 0x00020003), and include isPad() / isAndroidPadDeviceType() fallbacks
+            // if WwUtil lookup failed.
             WeWorkHooker.hookServiceImpl(module, context.classLoader, includeIsPad = !wwUtilHooked)
         }
     }

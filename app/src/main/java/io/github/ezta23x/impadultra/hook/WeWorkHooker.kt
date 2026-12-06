@@ -22,21 +22,30 @@ internal class WeWorkHooker : AppHooker {
             "com.tencent.wework.foundation.impl.WeworkServiceImpl",
             "com.tencent.weworklocal.foundation.impl.WeworkServiceImpl",
         )
+        private val APPLICATION_CLASSES = listOf(
+            "com.tencent.weworklocal.foundation.logic.Application",
+            "com.tencent.wework.foundation.logic.Application",
+        )
+        private val LAUNCH_API_CLASSES = listOf(
+            "com.tencent.weworklocal.launch.LaunchApiImpl",
+            "com.tencent.wework.launch.LaunchApiImpl",
+        )
 
-        internal fun hookServiceImpl(
+        private fun hookBooleanNoArgMethods(
             module: XposedModule,
             classLoader: ClassLoader,
-            includeIsPad: Boolean = false,
+            classNames: List<String>,
+            namePredicate: (String) -> Boolean,
         ): Int {
             var hookedCount = 0
-            for (className in SERVICE_IMPL_CLASSES) {
-                val serviceImpl = className.toClassOrNull(classLoader) ?: continue
+            for (className in classNames) {
+                val targetClass = className.toClassOrNull(classLoader) ?: continue
                 val methods = runCatching {
-                    serviceImpl
+                    targetClass
                         .resolve()
                         .optional(true)
                         .method {
-                            name { it.startsWith("isAndroidPad") || (includeIsPad && it == "isPad") }
+                            name(namePredicate)
                             emptyParameters()
                             returnType(Boolean::class)
                         }.map { it.self }.filter {
@@ -52,6 +61,25 @@ internal class WeWorkHooker : AppHooker {
                     protective = true,
                 )
                 hookedCount += methods.size
+            }
+            return hookedCount
+        }
+
+        internal fun hookServiceImpl(
+            module: XposedModule,
+            classLoader: ClassLoader,
+            includeIsPad: Boolean = false,
+        ): Int {
+            var hookedCount = hookBooleanNoArgMethods(module, classLoader, SERVICE_IMPL_CLASSES) {
+                it.startsWith("isAndroidPad") || (includeIsPad && it == "isPad")
+            }
+            if (includeIsPad) {
+                hookedCount += hookBooleanNoArgMethods(module, classLoader, APPLICATION_CLASSES) {
+                    it == "isPad"
+                }
+                hookedCount += hookBooleanNoArgMethods(module, classLoader, LAUNCH_API_CLASSES) {
+                    it == "isAndroidPadDeviceType"
+                }
             }
             return hookedCount
         }

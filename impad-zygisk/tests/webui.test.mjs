@@ -547,3 +547,66 @@ test("classifyKnown respects package boundaries and auto-prune preserves @all an
   assert.equal(ui.ctx.classifyKnown("com.tencent.weworklocal").fallbackName, "交建通");
   assert.equal(ui.ctx.classifyKnown("com.tencent.weworklocal.clone").kind, "clone");
 });
+
+test("auto-discovers custom WeWork and DingTalk clients via __SIG__ lines", async () => {
+  const ui = await createWebUiSandbox();
+  let savedCmd = "";
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__")) {
+        ui.ctx[cbName](0, "__FOUND__:/data/adb/impad_ultra_scope.conf\n# I'm Pad Ultra Zygisk scope\n", "");
+      } else if (cmd.includes("__USER__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__SIG__:wework:com.sinopec.wecom",
+            "__SIG__:wework:com.tencent.weworklocal",
+            "__SIG__:dingtalk:com.custom.ding",
+            "__SIG__:wework:invalid_pkg",
+            "__USERMETA__:0:主空间",
+            "__USER__:0",
+            "package:com.sinopec.wecom",
+            "package:com.tencent.weworklocal",
+            "package:com.custom.ding",
+            "__SYS__",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("printf \"OK:%d")) {
+        savedCmd = cmd;
+        ui.ctx[cbName](0, "OK:1\n", "");
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([
+        { packageName: "com.sinopec.wecom", appLabel: "石化通" },
+        { packageName: "com.tencent.weworklocal", appLabel: "交建通" },
+        { packageName: "com.custom.ding", appLabel: "专属钉钉" },
+      ]);
+    },
+  });
+
+  const st = ui.getState();
+  const byKey = new Map(st.compatItems.map((i) => [i.key, i]));
+  assert.ok(byKey.has("com.sinopec.wecom@0"));
+  assert.ok(byKey.has("com.tencent.weworklocal@0"));
+  assert.ok(byKey.has("com.custom.ding@0"));
+  assert.deepEqual(
+    byKey.get("com.sinopec.wecom@0").badges.map((b) => b.text),
+    ["企微定制"]
+  );
+  assert.deepEqual(
+    byKey.get("com.custom.ding@0").badges.map((b) => b.text),
+    ["钉钉定制"]
+  );
+  assert.equal(ui.ctx.classifyKnown("com.tencent.weworklocal").kind, "official");
+  assert.equal(ui.ctx.classifyKnown("invalid_pkg"), null);
+
+  ui.ctx.selectCompatibleAll();
+  await ui.ctx.saveConfig();
+  assert.ok(savedCmd.includes("'com.sinopec.wecom@0'"));
+  assert.ok(savedCmd.includes("'com.custom.ding@0'"));
+  assert.ok(!savedCmd.includes("detect_entry()"), "detected custom apps should save directly without detect_entry");
+});
