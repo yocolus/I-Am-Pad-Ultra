@@ -35,7 +35,7 @@ Download matching builds from [GitHub Releases](https://github.com/yocolus/I-Am-
 
 ### Zygisk Mode
 1. Flash `impad.ultra-zygisk-*.zip` in KernelSU (with ZygiskNext / ReZygisk) or Magisk with Zygisk enabled, then reboot.
-2. First installation auto-enables installed compatible apps and app clones; upgrades preserve your existing scope. Open the **WebUI** in KernelSU to search or toggle apps and clones per user space, then tap **Save**.
+2. First installation auto-enables installed compatible apps and app clones; upgrades preserve your existing scope. Open the **WebUI** in KernelSU to search or toggle apps and clones per user space, then tap **Save**. On managers without WebUI (such as Magisk), tap the module **Action** button (`action.sh`) to clear caches and reload scoped apps.
 3. Without WebUI, edit `/data/adb/modules/impad_ultra_zygisk/scope.conf`, one package name per line, or use `package@userId` to control main and dual-app spaces independently (e.g. `com.tencent.mm@0`, `com.tencent.mm@999`), then force-stop target apps.
 
 ### LSPosed Mode
@@ -64,7 +64,7 @@ Download matching builds from [GitHub Releases](https://github.com/yocolus/I-Am-
 - **Framework Traces**: In LSPosed mode, QQ and TIM also use the zero-hook path on mainstream devices, though Xposed framework traces themselves cannot be hidden by the module; switch to Zygisk for stricter environments.
 - **Device Compatibility**: Primary testing is performed on Xiaomi devices. OPPO / OnePlus / realme devices rely on OEM system-feature adapters and cannot achieve zero residency. Please report issues on other brands or custom ROMs with logs.
 - **Environment Hiding**: Pair with standard hiding tools such as Shamiko, Zygisk Assistant, or HMA if target apps detect Root, mounts, or manager packages.
-- **Reporting Issues**: Submit device model, ROM, mode, app version, and logs via [GitHub Issues](https://github.com/yocolus/I-Am-Pad-Ultra/issues). Zygisk users can collect logs via **Copy diagnostic info** in WebUI.
+- **Reporting Issues**: Submit device model, ROM, mode, app version, and logs via [GitHub Issues](https://github.com/yocolus/I-Am-Pad-Ultra/issues). For cold-start issues in Zygisk mode, toggle **Detailed log** on in WebUI, save, reproduce the issue, then tap **Copy diagnostic info** (turn **Detailed log** back off afterwards).
 
 ---
 

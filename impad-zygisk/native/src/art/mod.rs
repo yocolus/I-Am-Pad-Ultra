@@ -258,6 +258,38 @@ fn get_prot_for_addr(addr: usize) -> Option<c_int> {
     None
 }
 
+fn strip_addr_tag(addr: usize) -> usize {
+    #[cfg(target_arch = "aarch64")]
+    {
+        addr & 0x0000_FFFF_FFFF_FFFF
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        addr
+    }
+}
+
+/// Validate a sampled ArtMethod entry point pointer across Android ART layout changes.
+/// Returns `Ok(true)` when verified inside an executable mapping, `Ok(false)` when unmapped
+/// (warn-only on exotic pointer tagging), and `Err(reason)` when clearly bogus/non-exec.
+fn validate_entry_point_candidate(
+    entry_val: usize,
+    mapped_prot: Option<c_int>,
+    is_aarch64: bool,
+) -> Result<bool, &'static str> {
+    if entry_val == 0 {
+        return Err("null entry_point");
+    }
+    if is_aarch64 && (entry_val & 3) != 0 {
+        return Err("misaligned aarch64 entry_point");
+    }
+    match mapped_prot {
+        Some(prot) if (prot & libc::PROT_EXEC) == 0 => Err("entry_point mapped non-executable"),
+        Some(_) => Ok(true),
+        None => Ok(false),
+    }
+}
+
 // ── JNI initialization helpers ─────────────────────────────────────────────────────────────
 
 /// Find Executable.artMethod (J) and Executable.accessFlags (I) field IDs.
@@ -488,6 +520,27 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
             method_size
         );
         return false;
+    }
+    let sample_entry =
+        unsafe { ((first_art_method + entry_point_offset) as *const usize).read_unaligned() };
+    let sample_prot = get_prot_for_addr(strip_addr_tag(sample_entry));
+    match validate_entry_point_candidate(sample_entry, sample_prot, cfg!(target_arch = "aarch64")) {
+        Ok(true) => {}
+        Ok(false) => {
+            logw!(
+                "Zygisk: ArtMethod entry_point {:#x} not found in /proc/self/maps; proceeding cautiously",
+                sample_entry
+            );
+        }
+        Err(reason) => {
+            loge!(
+                "Zygisk: invalid ArtMethod entry_point ({reason}): addr={:#x} offset={} size={}",
+                sample_entry,
+                entry_point_offset,
+                method_size
+            );
+            return false;
+        }
     }
 
     // 6. Resolve required symbols (ScopedSuspendAll ctor/dtor)
@@ -943,6 +996,107 @@ fn probe_debug_state_layout(s_zero: &[u8], s_ones: &[u8]) -> Option<(usize, usiz
     valid_shape.then_some((first, width))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(target_arch = "aarch64", test)), allow(dead_code))]
+enum DebugStateDecode {
+    Found(usize, usize),
+    Complex,
+}
+
+#[cfg_attr(not(any(target_arch = "aarch64", test)), allow(dead_code))]
+fn decode_arm64_debug_state_setter(insns: &[u32]) -> DebugStateDecode {
+    // Accept only pure leaf setters:
+    // [BTI/PACIASP/PACIBSP/NOP]* [ADD Xd, X0, #imm{, LSL #12}]?
+    // (STR|STRB|STLR|STLRB) W1, [X0|Xd{, #imm}]
+    // [AUTIASP/AUTIBSP/NOP]* (RET|RETAA|RETAB)
+    let mut base_reg: u32 = 0; // X0
+    let mut base_offset: usize = 0;
+    let mut saw_add = false;
+    let mut found: Option<(usize, usize)> = None;
+
+    for &insn in insns {
+        // NOP
+        if insn == 0xD503_201F {
+            continue;
+        }
+        if found.is_none() {
+            // BTI [c|j|jc]
+            if (insn & 0xFFFF_FF3F) == 0xD503_241F {
+                continue;
+            }
+            // PACIASP / PACIBSP
+            if insn == 0xD503_233F || insn == 0xD503_237F {
+                continue;
+            }
+            // ADD Xd, X0, #imm12{, LSL #12} (rd != 31)
+            if !saw_add && (insn & 0xFF80_03E0) == 0x9100_0000 {
+                let rd = insn & 0x1F;
+                if rd != 31 {
+                    let mut imm = ((insn >> 10) & 0xFFF) as usize;
+                    if (insn & 0x0040_0000) != 0 {
+                        imm <<= 12;
+                    }
+                    base_reg = rd;
+                    base_offset = imm;
+                    saw_add = true;
+                    continue;
+                }
+            }
+            // STR W1, [base_reg, #imm12*4]
+            if (insn & 0xFFC0_001F) == 0xB900_0001 && ((insn >> 5) & 0x1F) == base_reg {
+                let imm = (((insn >> 10) & 0xFFF) as usize) * 4;
+                let off = base_offset + imm;
+                if off > 0 && off < 65536 {
+                    found = Some((off, 4));
+                    continue;
+                }
+                return DebugStateDecode::Complex;
+            }
+            // STRB W1, [base_reg, #imm12]
+            if (insn & 0xFFC0_001F) == 0x3900_0001 && ((insn >> 5) & 0x1F) == base_reg {
+                let imm = ((insn >> 10) & 0xFFF) as usize;
+                let off = base_offset + imm;
+                if off > 0 && off < 65536 {
+                    found = Some((off, 1));
+                    continue;
+                }
+                return DebugStateDecode::Complex;
+            }
+            // STLR W1, [base_reg]
+            if (insn & 0xFFFF_FC1F) == 0x889F_FC01 && ((insn >> 5) & 0x1F) == base_reg {
+                if base_offset > 0 && base_offset < 65536 {
+                    found = Some((base_offset, 4));
+                    continue;
+                }
+                return DebugStateDecode::Complex;
+            }
+            // STLRB W1, [base_reg]
+            if (insn & 0xFFFF_FC1F) == 0x089F_FC01 && ((insn >> 5) & 0x1F) == base_reg {
+                if base_offset > 0 && base_offset < 65536 {
+                    found = Some((base_offset, 1));
+                    continue;
+                }
+                return DebugStateDecode::Complex;
+            }
+            return DebugStateDecode::Complex;
+        } else {
+            // AUTIASP / AUTIBSP
+            if insn == 0xD503_23BF || insn == 0xD503_23FF {
+                continue;
+            }
+            // RET / RETAA / RETAB
+            if insn == 0xD65F_03C0 || insn == 0xD65F_0BFF || insn == 0xD65F_0FFF {
+                return match found {
+                    Some((off, width)) => DebugStateDecode::Found(off, width),
+                    None => DebugStateDecode::Complex,
+                };
+            }
+            return DebugStateDecode::Complex;
+        }
+    }
+    DebugStateDecode::Complex
+}
+
 unsafe fn resolve_debug_state_layout() -> (usize, usize) {
     let offset = G_DEBUG_STATE_OFFSET.load(Ordering::Acquire);
     if offset != usize::MAX {
@@ -950,13 +1104,53 @@ unsafe fn resolve_debug_state_layout() -> (usize, usize) {
     }
     let set_dbg = G_SET_RUNTIME_DEBUG_STATE.load(Ordering::Relaxed);
     let (new_offset, new_width) = if set_dbg != 0 {
-        // Probe with 0x00 and 0xFF scratch buffers to detect both offset and exact field width (1 or 4 bytes).
-        let mut s_zero = [0u8; 4096];
-        let mut s_ones = [0xFFu8; 4096];
-        let f: unsafe extern "C" fn(*mut u8, libc::c_int) = std::mem::transmute(set_dbg);
-        f(s_zero.as_mut_ptr(), 1);
-        f(s_ones.as_mut_ptr(), 0);
-        probe_debug_state_layout(&s_zero, &s_ones).unwrap_or((0, 0))
+        #[cfg(target_arch = "aarch64")]
+        let decoded = {
+            let read_base = strip_addr_tag(set_dbg);
+            let readable = (read_base & 3) == 0
+                && get_prot_for_addr(read_base).is_some_and(|p| (p & libc::PROT_READ) != 0);
+            if readable {
+                let mut insns = [0u32; 8];
+                let mut len = 0usize;
+                let start_page = read_base & !0xFFF;
+                for i in 0..8 {
+                    let addr = read_base + i * 4;
+                    if (addr & !0xFFF) != start_page
+                        && !get_prot_for_addr(addr).is_some_and(|p| (p & libc::PROT_READ) != 0)
+                    {
+                        break;
+                    }
+                    let insn = (addr as *const u32).read_unaligned();
+                    insns[len] = insn;
+                    len += 1;
+                    if insn == 0xD65F_03C0 || insn == 0xD65F_0BFF || insn == 0xD65F_0FFF {
+                        break;
+                    }
+                }
+                Some(decode_arm64_debug_state_setter(&insns[..len]))
+            } else {
+                None
+            }
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let decoded: Option<DebugStateDecode> = None;
+
+        match decoded {
+            Some(DebugStateDecode::Found(off, width)) => (off, width),
+            Some(DebugStateDecode::Complex) => {
+                logw!("Zygisk: SetRuntimeDebugState is non-leaf; skipping fake-Runtime probe");
+                (0, 0)
+            }
+            None => {
+                // XOM / non-aarch64 fallback: probe scratch buffers to detect field offset and width.
+                let mut s_zero = [0u8; 4096];
+                let mut s_ones = [0xFFu8; 4096];
+                let f: unsafe extern "C" fn(*mut u8, libc::c_int) = std::mem::transmute(set_dbg);
+                f(s_zero.as_mut_ptr(), 1);
+                f(s_ones.as_mut_ptr(), 0);
+                probe_debug_state_layout(&s_zero, &s_ones).unwrap_or((0, 0))
+            }
+        }
     } else {
         (0, 0)
     };
@@ -984,18 +1178,28 @@ unsafe fn enter_trust_debug_state() -> Option<u32> {
         match width {
             1 => {
                 let prev = ptr.read_volatile();
-                if prev < 2 {
-                    ptr.write_volatile(2u8);
+                if prev > 2 {
+                    logw!("Zygisk: unexpected debug_state_ value {prev} at offset {offset}; skipping direct write");
+                    None
+                } else {
+                    if prev < 2 {
+                        ptr.write_volatile(2u8);
+                    }
+                    Some(prev as u32)
                 }
-                Some(prev as u32)
             }
             4 => {
                 let ptr32 = ptr as *mut u32;
                 let prev = ptr32.read_volatile();
-                if prev < 2 {
-                    ptr32.write_volatile(2u32);
+                if prev > 2 {
+                    logw!("Zygisk: unexpected debug_state_ value {prev} at offset {offset}; skipping direct write");
+                    None
+                } else {
+                    if prev < 2 {
+                        ptr32.write_volatile(2u32);
+                    }
+                    Some(prev)
                 }
-                Some(prev)
             }
             _ => None,
         }
@@ -1232,7 +1436,11 @@ pub fn allocate_instance(env: *mut RawJNIEnv, cls: jclass) -> jobject {
 
 #[cfg(test)]
 mod tests {
-    use super::{nterp_fast_path_mask_for_api, probe_debug_state_layout};
+    use super::{
+        DebugStateDecode, decode_arm64_debug_state_setter, nterp_fast_path_mask_for_api,
+        probe_debug_state_layout, validate_entry_point_candidate,
+    };
+    use libc::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
     #[test]
     fn nterp_fast_path_mask_gates_by_api_level() {
@@ -1266,5 +1474,64 @@ mod tests {
         let s_zero = [0u8; 64];
         let s_ones = [0xFFu8; 64];
         assert_eq!(probe_debug_state_layout(&s_zero, &s_ones), None);
+    }
+
+    #[test]
+    fn decodes_arm64_leaf_debug_state_setters() {
+        // bti c; str w1, [x0, #0x120]; ret
+        assert_eq!(
+            decode_arm64_debug_state_setter(&[0xD503_245F, 0xB901_2001, 0xD65F_03C0]),
+            DebugStateDecode::Found(0x120, 4)
+        );
+        // paciasp; strb w1, [x0, #0x45]; autiasp; ret
+        assert_eq!(
+            decode_arm64_debug_state_setter(&[0xD503_233F, 0x3901_1401, 0xD503_23BF, 0xD65F_03C0]),
+            DebugStateDecode::Found(0x45, 1)
+        );
+        // add x8, x0, #0x200; stlr w1, [x8]; ret
+        assert_eq!(
+            decode_arm64_debug_state_setter(&[0x9108_0008, 0x889F_FD01, 0xD65F_03C0]),
+            DebugStateDecode::Found(0x200, 4)
+        );
+        // add x8, x0, #0x301; stlrb w1, [x8]; ret
+        assert_eq!(
+            decode_arm64_debug_state_setter(&[0x910C_0408, 0x089F_FD01, 0xD65F_03C0]),
+            DebugStateDecode::Found(0x301, 1)
+        );
+        // bl #0 (non-leaf / complex)
+        assert_eq!(
+            decode_arm64_debug_state_setter(&[0x9400_0000, 0xD65F_03C0]),
+            DebugStateDecode::Complex
+        );
+        // missing RET within window
+        assert_eq!(
+            decode_arm64_debug_state_setter(&[0xB901_2001]),
+            DebugStateDecode::Complex
+        );
+    }
+
+    #[test]
+    fn validates_art_method_entry_point_candidates() {
+        assert_eq!(
+            validate_entry_point_candidate(0, Some(PROT_READ | PROT_EXEC), true),
+            Err("null entry_point")
+        );
+        assert_eq!(
+            validate_entry_point_candidate(0x7000_0002, Some(PROT_READ | PROT_EXEC), true),
+            Err("misaligned aarch64 entry_point")
+        );
+        assert_eq!(
+            validate_entry_point_candidate(0x7000_0004, Some(PROT_READ | PROT_WRITE), true),
+            Err("entry_point mapped non-executable")
+        );
+        assert_eq!(
+            validate_entry_point_candidate(0x7000_0004, Some(PROT_READ | PROT_EXEC), true),
+            Ok(true)
+        );
+        assert_eq!(validate_entry_point_candidate(0x7000_0004, None, true), Ok(false));
+        assert_eq!(
+            validate_entry_point_candidate(0x7000_0001, Some(PROT_READ | PROT_EXEC), false),
+            Ok(true)
+        );
     }
 }

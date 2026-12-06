@@ -552,6 +552,9 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
     }
 
     crate::payload::cleanup_legacy_code_cache(&module.data_dir);
+    if !module.diag_log {
+        crate::payload::cleanup_diag_log(&module.data_dir);
+    }
 
     let fns = *module.env;
     let sys_cl_class = ((*fns).v1_6.FindClass)(module.env, c"java/lang/ClassLoader".as_ptr());

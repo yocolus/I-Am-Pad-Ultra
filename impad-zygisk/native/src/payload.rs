@@ -130,6 +130,19 @@ pub fn cleanup_legacy_code_cache(data_dir: &str) {
     }
 }
 
+/// Remove stale `.oat_profile_log` when persistent diagnostic logging is disabled.
+pub fn cleanup_diag_log(data_dir: &str) {
+    if data_dir.is_empty() {
+        return;
+    }
+    let path = format!("{data_dir}/code_cache/.oat_profile_log");
+    if let Ok(cpath) = CString::new(path) {
+        unsafe {
+            libc::unlink(cpath.as_ptr());
+        }
+    }
+}
+
 /// Load a native library directly from `module_dir_fd` using `memfd`
 /// (with `android_dlopen_ext(LIBRARY_FD)` fallback) without writing executable files into host `code_cache`.
 #[cfg(target_os = "android")]

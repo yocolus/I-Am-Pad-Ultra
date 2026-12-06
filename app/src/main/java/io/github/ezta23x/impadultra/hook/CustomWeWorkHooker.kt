@@ -47,6 +47,7 @@ internal class CustomWeWorkHooker : AppHooker {
             runCatching {
                 module.hookDexMethodToReturn(cache, "m_cw1", context.classLoader, true, protective = true) {
                     findMethod {
+                        searchPackages("com.tencent.wework.common.utils")
                         matcher {
                             declaredClass("com.tencent.wework.common.utils.WwUtil")
                             returnType(Boolean::class.javaPrimitiveType!!)

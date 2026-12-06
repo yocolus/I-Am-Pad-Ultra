@@ -182,6 +182,17 @@
       color: var(--warn);
       font-weight: 600;
     }
+    #btn-diag-log::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+    #btn-diag-log.active-warn::before {
+      background: var(--warn);
+    }
     .section-title {
       margin: 14px 2px 6px;
       font-size: 12px;
@@ -235,6 +246,14 @@
     .badge-muted {
       background: var(--pill-bg);
       color: var(--muted);
+    }
+    .badge-ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+    .badge-warn {
+      background: var(--warn-soft);
+      color: var(--warn);
     }
     .pkg {
       margin-top: 1px;
@@ -358,7 +377,7 @@
     <button class="tool-btn" type="button" onclick="selectCompatibleAll()">全选兼容</button>
     <button class="tool-btn" type="button" onclick="clearSelection()">清空</button>
     <button id="btn-diag" class="tool-btn" type="button" onclick="copyDiagnostics()">复制诊断信息</button>
-    <button id="btn-diag-log" class="tool-btn" type="button" onclick="toggleDiagLog()">日志: 关</button>
+    <button id="btn-diag-log" class="tool-btn" type="button" onclick="toggleDiagLog()">详细日志: 关</button>
   </div>
 
   <div id="sections-root"></div>
@@ -411,6 +430,7 @@
     let savedDiagLogEnabled = false;
     let userMetaMap = new Map([[0, "主空间"]]);
     let installedMap = new Map();
+    let runtimeStateMap = new Map();
     let enumeratedUsers = new Set();
     let allUsersEnumerated = false;
     let compatItems = [];
@@ -462,6 +482,20 @@
       return null;
     }
 
+    function usesDexKitCache(pkg, hint) {
+      const h = (hint || "").trim().toLowerCase();
+      if (h === "qq" || h === "nodexkit") return false;
+      if (
+        pkg.includes("com.tencent.mobileqq") ||
+        pkg.includes("com.tencent.tim") ||
+        pkg.includes("com.tencent.wework") ||
+        pkg.includes("com.xingin.xhs")
+      ) {
+        return false;
+      }
+      return true;
+    }
+
     function ksuToast(msg) {
       try {
         if (window.ksu && typeof window.ksu.toast === "function") {
@@ -493,7 +527,7 @@
     function renderDiagLogButton() {
       const btn = document.getElementById("btn-diag-log");
       if (!btn) return;
-      btn.textContent = diagLogEnabled ? "日志: 开" : "日志: 关";
+      btn.textContent = diagLogEnabled ? "详细日志: 开" : "详细日志: 关";
       btn.classList.toggle("active-warn", diagLogEnabled);
       btn.setAttribute("aria-pressed", diagLogEnabled ? "true" : "false");
     }
@@ -504,11 +538,11 @@
       updateStatus();
       if (diagLogEnabled) {
         showBanner(
-          "已开启持久化启动日志：点「保存」生效，复现后点「复制诊断信息」获取（位于 /data/user/<uid>/<包名>/code_cache/.oat_profile_log，排障后建议关闭）",
+          "已开启详细日志：点「保存」生效，复现后点「复制诊断信息」获取（位于 /data/user/<uid>/<包名>/code_cache/.oat_profile_log，排障后建议关闭）",
           "warn"
         );
       } else {
-        showBanner("已关闭持久化启动日志：点「保存」生效并自动清理已有日志文件", "ok");
+        showBanner("已关闭详细日志：点「保存」生效并自动清理已有日志文件", "ok");
       }
     }
 
@@ -580,12 +614,27 @@
       }
     }
 
-    async function loadInstalledApps(configuredPkgs) {
+    async function loadInstalledApps(configuredPkgs, configuredEntries = []) {
       const discovered = new Map();
       const users = new Map([[0, "主空间"]]);
 
       if (window.ksu && typeof window.ksu.exec === "function") {
-        const shellCmd = [
+        const stateTargets = [];
+        const seenStateTargets = new Set();
+        for (const entry of configuredEntries) {
+          if (!entry || !isValidPkg(entry.pkg)) continue;
+          const scopeSpec = entry.userScope === "all"
+            ? "all"
+            : (Number.isInteger(entry.userScope) && entry.userScope >= 0 ? String(entry.userScope) : null);
+          if (scopeSpec === null) continue;
+          const spec = entry.pkg + "@" + scopeSpec;
+          if (!seenStateTargets.has(spec)) {
+            seenStateTargets.add(spec);
+            stateTargets.push(spec);
+          }
+        }
+
+        const cmdLines = [
           'USERS_OUT=$(pm list users 2>/dev/null || cmd user list 2>/dev/null || true)',
           'printf "%s\\n" "$USERS_OUT" | sed -n "s/.*UserInfo{\\([0-9][0-9]*\\):\\([^:]*\\):.*/__USERMETA__:\\1:\\2/p"',
           'UIDS=$(printf "%s\\n" "$USERS_OUT" | sed -n "s/.*UserInfo{\\([0-9][0-9]*\\):.*/\\1/p" | sort -nu)',
@@ -599,7 +648,32 @@
           '  printf "__SYS__\\n"',
           '  pm list packages --user "$uid" -s 2>/dev/null || cmd package list packages --user "$uid" -s 2>/dev/null || true',
           'done',
-        ].join("\n");
+        ];
+        if (stateTargets.length > 0) {
+          cmdLines.push(
+            "for st_target in " + stateTargets.map((s) => "'" + s + "'").join(" ") + "; do",
+            '  st_pkg="${st_target%@*}"',
+            '  st_spec="${st_target#*@}"',
+            '  st_uids="$st_spec"',
+            '  if [ "$st_spec" = "all" ]; then st_uids="$UIDS"; fi',
+            '  st_pids=$(pidof "$st_pkg" 2>/dev/null || true)',
+            '  for st_uid in $st_uids; do',
+            '    case "$st_uid" in ""|*[!0-9]*) continue ;; esac',
+            '    [ -d "/data/user/$st_uid/$st_pkg" ] || continue',
+            '    st_run=0',
+            '    for sp in $st_pids; do',
+            '      fuid=$(stat -c %u "/proc/$sp" 2>/dev/null || true)',
+            '      if [ -n "$fuid" ] && [ $((fuid / 100000)) -eq "$st_uid" ]; then st_run=1; break; fi',
+            '    done',
+            '    st_cache=0',
+            '    st_meta="/data/user/$st_uid/$st_pkg/code_cache/.oat_profile_meta"',
+            '    if [ -f "$st_meta" ] && grep -v "^#" "$st_meta" 2>/dev/null | grep -v "^_fp=" | grep -q "="; then st_cache=1; fi',
+            '    printf "__STATE__:%s@%s:%d:%d\\n" "$st_pkg" "$st_uid" "$st_run" "$st_cache"',
+            '  done',
+            'done'
+          );
+        }
+        const shellCmd = cmdLines.join("\n");
 
         const res = await ksuExec(shellCmd);
         if (res.errno === 0 && res.stdout) {
@@ -610,6 +684,7 @@
           const seenKeys = new Set();
           const discoveredUids = new Set();
           const okUids = new Set();
+          const nextRuntimeState = new Map();
 
           for (const rawLine of res.stdout.replace(/\r/g, "").split("\n")) {
             const line = rawLine.trim();
@@ -642,6 +717,16 @@
               inSystem = true;
               continue;
             }
+            if (line.startsWith("__STATE__:")) {
+              const parts = line.slice(10).split(":");
+              if (parts.length >= 3 && isValidKey(parts[0])) {
+                nextRuntimeState.set(parts[0], {
+                  running: parts[1] === "1",
+                  cached: parts[2] === "1",
+                });
+              }
+              continue;
+            }
             if (!line.startsWith("package:")) continue;
             const pkg = line.slice(8).trim();
             if (!isValidPkg(pkg)) continue;
@@ -666,6 +751,7 @@
               });
             }
             userMetaMap = users;
+            runtimeStateMap = nextRuntimeState;
             enumeratedUsers = okUids;
             allUsersEnumerated = discoveredUids.size > 0 && [...discoveredUids].every((u) => okUids.has(u));
             previewMode = false;
@@ -705,6 +791,7 @@
               });
             }
             userMetaMap = users;
+            runtimeStateMap = new Map();
             enumeratedUsers = new Set([0]);
             allUsersEnumerated = false;
             previewMode = false;
@@ -715,6 +802,7 @@
 
       previewMode = true;
       userMetaMap = new Map([[0, "主空间"]]);
+      runtimeStateMap = new Map();
       enumeratedUsers = new Set();
       allUsersEnumerated = false;
       for (const app of KNOWN_APPS) {
@@ -759,6 +847,21 @@
         }
         if (!installed) {
           badges.push({ text: "未安装", cls: "badge-muted" });
+        }
+        if (installed && savedBaselineSet.has(key)) {
+          const st = runtimeStateMap.get(key);
+          if (st) {
+            if (st.running) {
+              badges.push({ text: "运行中", cls: "badge-ok" });
+            }
+            if (usesDexKitCache(pkg, savedHints.get(key))) {
+              if (st.cached) {
+                badges.push({ text: "已缓存", cls: "badge-muted" });
+              } else if (st.running) {
+                badges.push({ text: "未缓存", cls: "badge-warn" });
+              }
+            }
+          }
         }
 
         const item = {
@@ -1003,7 +1106,10 @@
         configuredPkgs.add("com.tencent.mobileqq");
       }
 
-      installedMap = await loadInstalledApps(configuredPkgs);
+      const probeTargets = useDefault
+        ? [{ pkg: "com.tencent.mobileqq", userScope: "all" }]
+        : rawEntries;
+      installedMap = await loadInstalledApps(configuredPkgs, probeTargets);
 
       const hints = new Map();
       const parsedSet = new Set();
@@ -1274,8 +1380,15 @@
               }
             }
           }
+          for (const k of changedKeys) {
+            const st = runtimeStateMap.get(k);
+            if (st) {
+              runtimeStateMap.set(k, { ...st, running: false });
+            }
+          }
           for (const k of newlyDisabledKeys) {
             savedHints.delete(k);
+            runtimeStateMap.delete(k);
           }
           savedBaselineSet = new Set(enabledKeys);
           savedDiagLogEnabled = diagLogEnabled;
@@ -1386,6 +1499,18 @@
             '  esac',
             'done',
             'echo "related_modules: ${ZMODS:-none}"',
+            'LSPOSED_COEXIST="no"',
+            'for d in /data/adb/modules/*lsposed* /data/adb/modules/*LSPosed*; do',
+            '  if [ -d "$d" ] && [ ! -f "$d/disable" ] && [ ! -f "$d/remove" ]; then',
+            '    if pm path io.github.ezta23x.impadultra >/dev/null 2>&1; then',
+            '      LSPOSED_COEXIST="yes (如启用了同一应用请取消 LSPosed 勾选)"',
+            '    else',
+            '      LSPOSED_COEXIST="framework_only"',
+            '    fi',
+            '    break',
+            '  fi',
+            'done',
+            'echo "lsposed_coexist: $LSPOSED_COEXIST"',
             'echo "--- users ---"',
             'pm list users 2>/dev/null || cmd user list 2>/dev/null || echo "(unavailable)"',
             'echo "--- scope.conf ---"',
@@ -1426,8 +1551,15 @@
             '    PIDS=$(pidof "$pkg" 2>/dev/null || true)',
             '    for uid in $UID_LIST; do',
             '      case "$uid" in ""|*[!0-9]*) continue ;; esac',
+            '      UID_PIDS=""',
+            '      for p in $PIDS; do',
+            '        fuid=$(stat -c %u "/proc/$p" 2>/dev/null || true)',
+            '        if [ -n "$fuid" ] && [ $((fuid / 100000)) -eq "$uid" ]; then',
+            '          UID_PIDS="${UID_PIDS}${UID_PIDS:+ }${p}"',
+            '        fi',
+            '      done',
             '      echo "[${pkg}@${uid}]"',
-            '      echo "  pids: ${PIDS:-none}"',
+            '      echo "  pids: ${UID_PIDS:-none}"',
             '      BASE="/data/user/${uid}/${pkg}"',
             '      META="${BASE}/code_cache/.oat_profile_meta"',
             '      if [ -f "$META" ]; then',
@@ -1453,7 +1585,7 @@
             '      elif [ "$DIAG_LOG" = "on" ]; then',
             '        echo "  startup_log: missing"',
             '      else',
-            '        echo "  startup_log: disabled (可点击 WebUI「日志」开启)"',
+            '        echo "  startup_log: disabled (可点击 WebUI「详细日志」开启)"',
             '      fi',
             '    done',
             '  done < "$CONF"',

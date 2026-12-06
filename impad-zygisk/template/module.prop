@@ -4,4 +4,5 @@ version=${versionName}
 versionCode=${versionCode}
 author=yocolus
 description=在手机端启用平板多端协同登录（支持 QQ、TIM、微信等应用及分身，可在 WebUI 按需勾选）。
+action=清理缓存并重载目标应用
 updateJson=https://raw.githubusercontent.com/yocolus/I-Am-Pad-Ultra/master/impad-zygisk/update.json

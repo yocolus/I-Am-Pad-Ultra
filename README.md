@@ -35,7 +35,7 @@
 
 ### Zygisk 模式
 1. 在 KernelSU（搭配 ZygiskNext / ReZygisk）或已开启 Zygisk 的 Magisk 中刷入 `impad.ultra-zygisk-*.zip` 并重启。
-2. 首次刷入自动识别并启用本机已安装的兼容应用与多开分身，升级刷入保留既有配置。在 KernelSU 模块列表打开 **WebUI** 可搜索、按用户空间独立开关应用与分身，点击 **「保存」** 即生效。
+2. 首次刷入自动识别并启用本机已安装的兼容应用与多开分身，升级刷入保留既有配置。在 KernelSU 模块列表打开 **WebUI** 可搜索、按用户空间独立开关应用与分身，点击 **「保存」** 即生效；Magisk 等无 WebUI 环境可点击模块 **「操作」**（`action.sh`）一键清理缓存并重载已勾选应用。
 3. 无 WebUI 环境可直接编辑 `/data/adb/modules/impad_ultra_zygisk/scope.conf`，每行填写一个包名，或使用 `包名@用户ID` 区分主空间与双开分身（如 `com.tencent.mm@0`、`com.tencent.mm@999`），保存后强行停止目标应用重开。
 
 ### LSPosed 模式
@@ -64,7 +64,7 @@
 - **框架痕迹说明**：LSPosed 模式下主流机型 QQ / TIM 同样走零 Hook 路径，但 Xposed 框架本身的注入痕迹无法由模块消除；对风控敏感的场景建议使用 Zygisk 模式。
 - **品牌兼容性**：当前主要基于小米真机实测；OPPO / 一加 / 真我等需适配厂商系统接口的机型无法做到零驻留。其他品牌或第三方 ROM 如遇异常欢迎附日志反馈。
 - **环境隐藏**：若目标应用检测 Root、挂载或管理器包名，请配合 Shamiko、Zygisk Assistant、HMA 等常规隐藏方案使用。
-- **问题反馈**：前往 [GitHub Issues](https://github.com/yocolus/I-Am-Pad-Ultra/issues) 提交机型、ROM、运行模式、应用版本与日志信息。Zygisk 用户可在 WebUI 点击 **「复制诊断信息」** 一键收集。
+- **问题反馈**：前往 [GitHub Issues](https://github.com/yocolus/I-Am-Pad-Ultra/issues) 提交机型、ROM、运行模式、应用版本与日志信息。Zygisk 用户如需排查冷启动问题，可先在 WebUI 开启 **「详细日志」** 并保存、复现问题后点击 **「复制诊断信息」** 一键收集（排障完成后建议关闭）。
 
 ---
 

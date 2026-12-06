@@ -53,6 +53,7 @@ extract "$ZIPFILE" 'verify.sh'    "$TMPDIR/.vunzip"
 ui_print "- Extracting module files"
 extract "$ZIPFILE" 'module.prop'  "$MODPATH"
 extract "$ZIPFILE" 'uninstall.sh' "$MODPATH"
+extract "$ZIPFILE" 'action.sh'    "$MODPATH"
 rm -f "$MODPATH/post-fs-data.sh" "$MODPATH/service.sh" "$MODPATH/sepolicy.rule"
 
 HAS32BIT=false
@@ -234,10 +235,17 @@ else
 fi
 chmod 0644 "$PERSIST_SCOPE" 2>/dev/null || true
 
+DIAG_ON=false
+tr -d "\r" < "$MODPATH/scope.conf" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx '# @diag_log=1' 2>/dev/null && DIAG_ON=true
+
 for pkg in com.tencent.mm com.tencent.mobileqq com.tencent.tim com.tencent.wework com.alibaba.android.rimet com.alibaba.dingtalk.global com.airchina.wecompro com.zwfw.YueZhengYi cn.powerchina.pact com.cscec.portal com.xingin.xhs com.xunmeng.pinduoduo; do
   for cdir in /data/user/*/"$pkg"/code_cache; do
     [ -d "$cdir" ] || continue
-    rm -f "$cdir"/.oat_rt_*
+    if [ "$DIAG_ON" = true ]; then
+      rm -f "$cdir"/.oat_rt_*
+    else
+      rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log
+    fi
   done
 done
 
@@ -249,6 +257,7 @@ set_perm "$MODPATH/scope.conf" 0 0 0644
 chcon u:object_r:system_file:s0 "$MODPATH/scope.conf" 2>/dev/null || true
 set_perm "$MODPATH/module.prop" 0 0 0644
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
+set_perm "$MODPATH/action.sh" 0 0 0755
 
 # KernelSU assigns the WebUI directory's mode and SELinux context itself.
 # Do not include $MODPATH/webroot in a recursive set_perm call.
