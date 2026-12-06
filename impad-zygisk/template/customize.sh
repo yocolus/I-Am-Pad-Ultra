@@ -53,8 +53,7 @@ extract "$ZIPFILE" 'verify.sh'    "$TMPDIR/.vunzip"
 ui_print "- Extracting module files"
 extract "$ZIPFILE" 'module.prop'  "$MODPATH"
 extract "$ZIPFILE" 'uninstall.sh' "$MODPATH"
-extract "$ZIPFILE" 'action.sh'    "$MODPATH"
-rm -f "$MODPATH/post-fs-data.sh" "$MODPATH/service.sh" "$MODPATH/sepolicy.rule"
+rm -f "$MODPATH/post-fs-data.sh" "$MODPATH/service.sh" "$MODPATH/sepolicy.rule" "$MODPATH/action.sh"
 
 HAS32BIT=false
 if [ -n "$(getprop ro.product.cpu.abilist32)" ] || [ -n "$(getprop ro.system.product.cpu.abilist32)" ]; then
@@ -257,7 +256,6 @@ set_perm "$MODPATH/scope.conf" 0 0 0644
 chcon u:object_r:system_file:s0 "$MODPATH/scope.conf" 2>/dev/null || true
 set_perm "$MODPATH/module.prop" 0 0 0644
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
-set_perm "$MODPATH/action.sh" 0 0 0755
 
 # KernelSU assigns the WebUI directory's mode and SELinux context itself.
 # Do not include $MODPATH/webroot in a recursive set_perm call.

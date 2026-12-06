@@ -35,7 +35,7 @@
 
 ### Zygisk 模式
 1. 在 KernelSU（搭配 ZygiskNext / ReZygisk）或已开启 Zygisk 的 Magisk 中刷入 `impad.ultra-zygisk-*.zip` 并重启。
-2. 首次刷入自动识别并启用本机已安装的兼容应用与多开分身，升级刷入保留既有配置。在 KernelSU 模块列表打开 **WebUI** 可搜索、按用户空间独立开关应用与分身，点击 **「保存」** 即生效；Magisk 等无 WebUI 环境可点击模块 **「操作」**（`action.sh`）一键清理缓存并重载已勾选应用。
+2. 首次刷入自动识别并启用本机已安装的兼容应用与多开分身，升级刷入保留既有配置。在 KernelSU 模块列表打开 **WebUI** 可搜索、按用户空间独立开关应用与分身，点击 **「保存」** 即生效。
 3. 无 WebUI 环境可直接编辑 `/data/adb/modules/impad_ultra_zygisk/scope.conf`，每行填写一个包名，或使用 `包名@用户ID` 区分主空间与双开分身（如 `com.tencent.mm@0`、`com.tencent.mm@999`），保存后强行停止目标应用重开。
 
 ### LSPosed 模式

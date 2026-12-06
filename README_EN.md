@@ -35,7 +35,7 @@ Download matching builds from [GitHub Releases](https://github.com/yocolus/I-Am-
 
 ### Zygisk Mode
 1. Flash `impad.ultra-zygisk-*.zip` in KernelSU (with ZygiskNext / ReZygisk) or Magisk with Zygisk enabled, then reboot.
-2. First installation auto-enables installed compatible apps and app clones; upgrades preserve your existing scope. Open the **WebUI** in KernelSU to search or toggle apps and clones per user space, then tap **Save**. On managers without WebUI (such as Magisk), tap the module **Action** button (`action.sh`) to clear caches and reload scoped apps.
+2. First installation auto-enables installed compatible apps and app clones; upgrades preserve your existing scope. Open the **WebUI** in KernelSU to search or toggle apps and clones per user space, then tap **Save**.
 3. Without WebUI, edit `/data/adb/modules/impad_ultra_zygisk/scope.conf`, one package name per line, or use `package@userId` to control main and dual-app spaces independently (e.g. `com.tencent.mm@0`, `com.tencent.mm@999`), then force-stop target apps.
 
 ### LSPosed Mode

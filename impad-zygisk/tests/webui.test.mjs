@@ -97,7 +97,10 @@ async function createWebUiSandbox(ksuConfig = null) {
     elements.set(id, makeFakeElement("div", id));
   }
 
+  const documentListeners = {};
   const fakeDocument = {
+    visibilityState: "visible",
+    listeners: documentListeners,
     getElementById(id) {
       if (!elements.has(id)) {
         elements.set(id, makeFakeElement("div", id));
@@ -107,9 +110,13 @@ async function createWebUiSandbox(ksuConfig = null) {
     createElement(tag) {
       return makeFakeElement(tag);
     },
+    addEventListener(evt, fn) {
+      documentListeners[evt] = fn;
+    },
     body: makeFakeElement("body"),
   };
 
+  const windowListeners = {};
   const sandbox = {
     console,
     Date,
@@ -129,6 +136,9 @@ async function createWebUiSandbox(ksuConfig = null) {
     document: fakeDocument,
     navigator: { clipboard: { writeText: async () => {} } },
     requestAnimationFrame: (cb) => cb(),
+    addEventListener(evt, fn) {
+      windowListeners[evt] = fn;
+    },
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
@@ -150,6 +160,17 @@ async function createWebUiSandbox(ksuConfig = null) {
     async reloadWithKsu(nextKsu) {
       sandbox.ksu = nextKsu;
       await ctx.loadConfig();
+    },
+    triggerVisibility(state) {
+      fakeDocument.visibilityState = state;
+      if (typeof documentListeners.visibilitychange === "function") {
+        documentListeners.visibilitychange();
+      }
+    },
+    triggerFocus() {
+      if (typeof windowListeners.focus === "function") {
+        windowListeners.focus();
+      }
     },
     getState() {
       return toHost(vm.runInContext(
@@ -341,4 +362,123 @@ test("auto-prune removes uninstalled app while preserving diag_log directive and
   assert.equal(toggled.diagLogEnabled, false);
   assert.equal(ui.elements.get("btn-diag-log").textContent, "详细日志: 关");
   assert.equal(ui.ctx.isDirty(), true);
+});
+
+test("listPackages fallback still probes runtime state badges when pm scan fails", async () => {
+  const ui = await createWebUiSandbox();
+  const execCalls = [];
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      execCalls.push(cmd);
+      if (cmd.includes("__FOUND__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "com.tencent.mm@0",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("__USER__")) {
+        // Simulate pm list packages scan failing so listPackages fallback activates.
+        ui.ctx[cbName](1, "", "pm denied");
+      } else if (cmd.includes("PS_SNAP")) {
+        ui.ctx[cbName](0, "__STATE__:com.tencent.mm@0:1:1\n", "");
+      } else {
+        ui.ctx[cbName](1, "", "unexpected");
+      }
+    },
+    listPackages(kind) {
+      return kind === "user" ? JSON.stringify(["com.tencent.mm"]) : "[]";
+    },
+    getPackagesInfo() {
+      return JSON.stringify([{ packageName: "com.tencent.mm", appLabel: "微信" }]);
+    },
+  });
+
+  const st = ui.getState();
+  const byKey = new Map(st.compatItems.map((i) => [i.key, i]));
+  assert.deepEqual(
+    byKey.get("com.tencent.mm@0").badges.map((b) => b.text),
+    ["运行中", "已缓存"]
+  );
+  assert.ok(execCalls.some((c) => !c.includes("__USER__") && c.includes("PS_SNAP")));
+});
+
+test("visibilitychange auto-refreshes runtime badges without clobbering unsaved selections", async () => {
+  const ui = await createWebUiSandbox();
+  let stateOutput = "__STATE__:com.tencent.mm@0:0:0\n";
+  const probeCmds = [];
+
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "com.tencent.mm@0",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("__USER__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__USERMETA__:0:主空间",
+            "__USER__:0",
+            "package:com.tencent.mm",
+            "package:com.tencent.mobileqq",
+            "__SYS__",
+            stateOutput.trim(),
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("PS_SNAP")) {
+        probeCmds.push(cmd);
+        ui.ctx[cbName](0, stateOutput, "");
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([
+        { packageName: "com.tencent.mm", appLabel: "微信" },
+        { packageName: "com.tencent.mobileqq", appLabel: "QQ" },
+      ]);
+    },
+  });
+
+  let byKey = new Map(ui.getState().compatItems.map((i) => [i.key, i]));
+  assert.deepEqual(
+    byKey.get("com.tencent.mm@0").badges.map((b) => b.text),
+    []
+  );
+
+  // User makes an unsaved selection change before switching away and back.
+  ui.evalExpr(`
+    selectedSet.add("com.tencent.mobileqq@0");
+    updateStatus();
+    lastStateRefreshAt = 0;
+  `);
+  assert.equal(ui.ctx.isDirty(), true);
+
+  stateOutput = "__STATE__:com.tencent.mm@0:1:1\n";
+  ui.triggerVisibility("visible");
+  await new Promise((r) => setTimeout(r, 20));
+
+  const refreshed = ui.getState();
+  byKey = new Map(refreshed.compatItems.map((i) => [i.key, i]));
+  assert.deepEqual(
+    byKey.get("com.tencent.mm@0").badges.map((b) => b.text),
+    ["运行中", "已缓存"]
+  );
+  assert.ok(refreshed.selectedSet.includes("com.tencent.mobileqq@0"));
+  assert.equal(ui.ctx.isDirty(), true);
+  assert.equal(probeCmds.length, 1);
+  assert.ok(probeCmds[0].includes("PS_SNAP"));
+  assert.ok(probeCmds[0].includes("/system/bin/ps"));
+  assert.ok(probeCmds[0].includes("/system/bin/pidof"));
 });

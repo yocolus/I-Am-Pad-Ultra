@@ -29,7 +29,7 @@ jobs:
           '
           node --check /tmp/webui_check.js
           node --test impad-zygisk/tests/webui.test.mjs
-          sh -n impad-zygisk/template/customize.sh impad-zygisk/template/verify.sh impad-zygisk/template/uninstall.sh impad-zygisk/template/action.sh
+          sh -n impad-zygisk/template/customize.sh impad-zygisk/template/verify.sh impad-zygisk/template/uninstall.sh
           bash -n impad-zygisk/build-module.sh
 
       - name: set up JDK 17

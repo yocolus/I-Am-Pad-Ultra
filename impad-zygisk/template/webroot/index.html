@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>I'm Pad Ultra</title>
-  <link rel="icon" href="data:," />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='16 16 76 76'%3E%3Crect x='16' y='16' width='76' height='76' rx='18' fill='%230F172A'/%3E%3Cpath d='M45.5 28 H74.5 A9 9 0 0 1 83.5 37 V53.5 A9 9 0 0 1 74.5 62.5 H56.75 V45 A11.75 11.75 0 0 0 45 33.25 H37.32 A9 9 0 0 1 45.5 28 Z' fill='%233B82F6'/%3E%3Crect x='24.5' y='36.5' width='29' height='43' rx='8.5' fill='%23FFFFFF'/%3E%3Cpath d='M34.2 51.8 A5 5 0 1 1 42 56 C40.2 57.3 39 58.5 39 60.6' fill='none' stroke='%230F172A' stroke-width='3.8' stroke-linecap='round'/%3E%3Ccircle cx='39' cy='66.8' r='2.4' fill='%230F172A'/%3E%3Cpath d='M62.6 45.7 L67.6 50.7 L77.6 40.2' fill='none' stroke='%23FFFFFF' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <style>
     :root {
       color-scheme: light dark;
@@ -48,10 +48,24 @@
     }
     .header {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
       gap: 10px;
       margin-bottom: 8px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .brand-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      overflow: hidden;
+      flex-shrink: 0;
+      display: block;
     }
     .header h1 {
       margin: 0;
@@ -342,7 +356,31 @@
 </head>
 <body>
   <div class="header">
-    <h1>I'm Pad Ultra</h1>
+    <div class="brand">
+      <svg class="brand-icon" viewBox="16 16 76 76" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="brandBg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#131C36"/>
+            <stop offset="100%" stop-color="#0A0F1E"/>
+          </linearGradient>
+          <linearGradient id="brandBlue" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#60A5FA"/>
+            <stop offset="100%" stop-color="#2563EB"/>
+          </linearGradient>
+          <linearGradient id="brandWhite" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#FFFFFF"/>
+            <stop offset="100%" stop-color="#E2E8F0"/>
+          </linearGradient>
+        </defs>
+        <rect x="16" y="16" width="76" height="76" fill="url(#brandBg)"/>
+        <path d="M45.5 28 H74.5 A9 9 0 0 1 83.5 37 V53.5 A9 9 0 0 1 74.5 62.5 H56.75 V45 A11.75 11.75 0 0 0 45 33.25 H37.32 A9 9 0 0 1 45.5 28 Z" fill="url(#brandBlue)"/>
+        <path d="M33 36.5 H45 A8.5 8.5 0 0 1 53.5 45 V71 A8.5 8.5 0 0 1 45 79.5 H33 A8.5 8.5 0 0 1 24.5 71 V45 A8.5 8.5 0 0 1 33 36.5 Z" fill="url(#brandWhite)"/>
+        <path d="M34.2 51.8 A5 5 0 1 1 42 56 C40.2 57.3 39 58.5 39 60.6" fill="none" stroke="#0F172A" stroke-width="3.8" stroke-linecap="round"/>
+        <circle cx="39" cy="66.8" r="2.4" fill="#0F172A"/>
+        <path d="M62.6 45.7 L67.6 50.7 L77.6 40.2" fill="none" stroke="#FFFFFF" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h1>I'm Pad Ultra</h1>
+    </div>
     <span id="status-text" class="status-text">读取中...</span>
   </div>
 
@@ -438,6 +476,8 @@
     let previewMode = false;
     let searchQuery = "";
     let callbackSeq = 0;
+    let stateRefreshInFlight = false;
+    let lastStateRefreshAt = 0;
 
     function isValidPkg(pkg) {
       return typeof pkg === "string" && PKG_RE.test(pkg) && pkg !== SELF_PKG;
@@ -614,26 +654,144 @@
       }
     }
 
+    function buildStateProbeShellLines(stateTargets) {
+      if (!stateTargets || stateTargets.length === 0) return [];
+      return [
+        'PS_SNAP=$(/system/bin/ps -A -o UID,NAME 2>/dev/null || /system/bin/toybox ps -A -o UID,NAME 2>/dev/null || true)',
+        'RUNNING_KEYS=" "',
+        'while IFS= read -r ps_line; do',
+        '  set -- $ps_line 2>/dev/null || continue',
+        '  puid="$1"; pname="$2"',
+        '  case "$puid" in ""|*[!0-9]*) continue ;; esac',
+        '  case "$pname" in ""|*:*|*[!A-Za-z0-9_.]*) continue ;; esac',
+        '  case "$pname" in *.*)',
+        '    RUNNING_KEYS="${RUNNING_KEYS}${pname}@$((puid / 100000)) "',
+        '    ;;',
+        '  esac',
+        'done <<EOF_PS',
+        '$PS_SNAP',
+        'EOF_PS',
+        "for st_target in " + stateTargets.map((s) => "'" + s + "'").join(" ") + "; do",
+        '  st_pkg="${st_target%@*}"',
+        '  st_spec="${st_target#*@}"',
+        '  st_uids="$st_spec"',
+        '  if [ "$st_spec" = "all" ]; then st_uids="${UIDS:-0}"; fi',
+        '  st_pids=""',
+        '  st_pids_loaded=0',
+        '  for st_uid in $st_uids; do',
+        '    case "$st_uid" in ""|*[!0-9]*) continue ;; esac',
+        '    [ -d "/data/user/$st_uid/$st_pkg" ] || continue',
+        '    st_run=0',
+        '    case "$RUNNING_KEYS" in',
+        '      *" ${st_pkg}@${st_uid} "*) st_run=1 ;;',
+        '    esac',
+        '    if [ "$st_run" -eq 0 ]; then',
+        '      if [ "$st_pids_loaded" -eq 0 ]; then',
+        '        st_pids=$(/system/bin/pidof "$st_pkg" 2>/dev/null || pidof "$st_pkg" 2>/dev/null || true)',
+        '        st_pids_loaded=1',
+        '      fi',
+        '      for sp in $st_pids; do',
+        '        fuid=$(stat -c %u "/proc/$sp" 2>/dev/null || sed -n \'s/^Uid:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' "/proc/$sp/status" 2>/dev/null | head -n 1 || true)',
+        '        case "$fuid" in ""|*[!0-9]*) continue ;; esac',
+        '        if [ $((fuid / 100000)) -eq "$st_uid" ]; then st_run=1; break; fi',
+        '      done',
+        '    fi',
+        '    st_cache=0',
+        '    st_meta="/data/user/$st_uid/$st_pkg/code_cache/.oat_profile_meta"',
+        '    if [ -f "$st_meta" ] && grep -v "^#" "$st_meta" 2>/dev/null | grep -v "^_fp=" | grep -q "="; then st_cache=1; fi',
+        '    printf "__STATE__:%s@%s:%d:%d\\n" "$st_pkg" "$st_uid" "$st_run" "$st_cache"',
+        '  done',
+        'done',
+      ];
+    }
+
+    function parseRuntimeStateOutput(stdout) {
+      const next = new Map();
+      if (!stdout) return next;
+      for (const rawLine of stdout.replace(/\r/g, "").split("\n")) {
+        const line = rawLine.trim();
+        if (!line.startsWith("__STATE__:")) continue;
+        const parts = line.slice(10).split(":");
+        if (parts.length >= 3 && isValidKey(parts[0])) {
+          next.set(parts[0], {
+            running: parts[1] === "1",
+            cached: parts[2] === "1",
+          });
+        }
+      }
+      return next;
+    }
+
+    async function probeRuntimeStates(stateTargets) {
+      if (!window.ksu || typeof window.ksu.exec !== "function" || !stateTargets || stateTargets.length === 0) {
+        return null;
+      }
+      const res = await ksuExec(buildStateProbeShellLines(stateTargets).join("\n"));
+      if (res.errno !== 0) {
+        return null;
+      }
+      return parseRuntimeStateOutput(res.stdout);
+    }
+
+    async function refreshRuntimeStates(force = false) {
+      if (previewMode || stateRefreshInFlight || !window.ksu || typeof window.ksu.exec !== "function") {
+        return false;
+      }
+      const targets = [...savedBaselineSet].filter((k) => isValidKey(k) && installedMap.has(k));
+      if (targets.length === 0) {
+        return false;
+      }
+      const now = Date.now();
+      if (!force && now - lastStateRefreshAt < 1200) {
+        return false;
+      }
+      stateRefreshInFlight = true;
+      lastStateRefreshAt = now;
+      try {
+        const nextState = await probeRuntimeStates(targets);
+        if (!nextState) {
+          return false;
+        }
+        let changed = false;
+        for (const k of targets) {
+          const cur = nextState.get(k);
+          if (!cur) continue;
+          const prev = runtimeStateMap.get(k);
+          if (!prev || prev.running !== cur.running || prev.cached !== cur.cached) {
+            runtimeStateMap.set(k, cur);
+            changed = true;
+          }
+        }
+        if (changed) {
+          rebuildSections();
+          renderList();
+        }
+        return changed;
+      } finally {
+        stateRefreshInFlight = false;
+      }
+    }
+
     async function loadInstalledApps(configuredPkgs, configuredEntries = []) {
       const discovered = new Map();
       const users = new Map([[0, "主空间"]]);
+      const stateTargets = [];
+      const seenStateTargets = new Set();
+      for (const entry of configuredEntries) {
+        if (!entry || !isValidPkg(entry.pkg)) continue;
+        const scopeSpec = entry.userScope === "all"
+          ? "all"
+          : (Number.isInteger(entry.userScope) && entry.userScope >= 0 ? String(entry.userScope) : null);
+        if (scopeSpec === null) continue;
+        const spec = entry.pkg + "@" + scopeSpec;
+        if (!seenStateTargets.has(spec)) {
+          seenStateTargets.add(spec);
+          stateTargets.push(spec);
+        }
+      }
+      let probedRuntimeState = new Map();
 
       if (window.ksu && typeof window.ksu.exec === "function") {
-        const stateTargets = [];
-        const seenStateTargets = new Set();
-        for (const entry of configuredEntries) {
-          if (!entry || !isValidPkg(entry.pkg)) continue;
-          const scopeSpec = entry.userScope === "all"
-            ? "all"
-            : (Number.isInteger(entry.userScope) && entry.userScope >= 0 ? String(entry.userScope) : null);
-          if (scopeSpec === null) continue;
-          const spec = entry.pkg + "@" + scopeSpec;
-          if (!seenStateTargets.has(spec)) {
-            seenStateTargets.add(spec);
-            stateTargets.push(spec);
-          }
-        }
-
         const cmdLines = [
           'USERS_OUT=$(pm list users 2>/dev/null || cmd user list 2>/dev/null || true)',
           'printf "%s\\n" "$USERS_OUT" | sed -n "s/.*UserInfo{\\([0-9][0-9]*\\):\\([^:]*\\):.*/__USERMETA__:\\1:\\2/p"',
@@ -648,31 +806,8 @@
           '  printf "__SYS__\\n"',
           '  pm list packages --user "$uid" -s 2>/dev/null || cmd package list packages --user "$uid" -s 2>/dev/null || true',
           'done',
+          ...buildStateProbeShellLines(stateTargets),
         ];
-        if (stateTargets.length > 0) {
-          cmdLines.push(
-            "for st_target in " + stateTargets.map((s) => "'" + s + "'").join(" ") + "; do",
-            '  st_pkg="${st_target%@*}"',
-            '  st_spec="${st_target#*@}"',
-            '  st_uids="$st_spec"',
-            '  if [ "$st_spec" = "all" ]; then st_uids="$UIDS"; fi',
-            '  st_pids=$(pidof "$st_pkg" 2>/dev/null || true)',
-            '  for st_uid in $st_uids; do',
-            '    case "$st_uid" in ""|*[!0-9]*) continue ;; esac',
-            '    [ -d "/data/user/$st_uid/$st_pkg" ] || continue',
-            '    st_run=0',
-            '    for sp in $st_pids; do',
-            '      fuid=$(stat -c %u "/proc/$sp" 2>/dev/null || true)',
-            '      if [ -n "$fuid" ] && [ $((fuid / 100000)) -eq "$st_uid" ]; then st_run=1; break; fi',
-            '    done',
-            '    st_cache=0',
-            '    st_meta="/data/user/$st_uid/$st_pkg/code_cache/.oat_profile_meta"',
-            '    if [ -f "$st_meta" ] && grep -v "^#" "$st_meta" 2>/dev/null | grep -v "^_fp=" | grep -q "="; then st_cache=1; fi',
-            '    printf "__STATE__:%s@%s:%d:%d\\n" "$st_pkg" "$st_uid" "$st_run" "$st_cache"',
-            '  done',
-            'done'
-          );
-        }
         const shellCmd = cmdLines.join("\n");
 
         const res = await ksuExec(shellCmd);
@@ -740,6 +875,7 @@
             }
           }
 
+          probedRuntimeState = nextRuntimeState;
           if (rawInstances.length > 0) {
             const labels = new Map();
             queryPackageLabels([...uniquePkgs], labels);
@@ -752,6 +888,7 @@
             }
             userMetaMap = users;
             runtimeStateMap = nextRuntimeState;
+            lastStateRefreshAt = Date.now();
             enumeratedUsers = okUids;
             allUsersEnumerated = discoveredUids.size > 0 && [...discoveredUids].every((u) => okUids.has(u));
             previewMode = false;
@@ -791,7 +928,14 @@
               });
             }
             userMetaMap = users;
-            runtimeStateMap = new Map();
+            if (probedRuntimeState.size > 0) {
+              runtimeStateMap = probedRuntimeState;
+            } else if (stateTargets.length > 0 && typeof window.ksu.exec === "function") {
+              runtimeStateMap = (await probeRuntimeStates(stateTargets)) || new Map();
+            } else {
+              runtimeStateMap = new Map();
+            }
+            lastStateRefreshAt = Date.now();
             enumeratedUsers = new Set([0]);
             allUsersEnumerated = false;
             previewMode = false;
@@ -1395,6 +1539,9 @@
           renderDiagLogButton();
           rebuildSections();
           renderList();
+          if (enabledKeys.some((k) => !runtimeStateMap.has(k))) {
+            refreshRuntimeStates(true);
+          }
           const msg = changedKeys.length > 0
             ? "已保存并重置 " + changedKeys.length + " 个变更实例"
             : "已保存";
@@ -1548,13 +1695,14 @@
             '    else',
             '      UID_LIST="$uid_spec"',
             '    fi',
-            '    PIDS=$(pidof "$pkg" 2>/dev/null || true)',
+            '    PIDS=$(/system/bin/pidof "$pkg" 2>/dev/null || pidof "$pkg" 2>/dev/null || true)',
             '    for uid in $UID_LIST; do',
             '      case "$uid" in ""|*[!0-9]*) continue ;; esac',
             '      UID_PIDS=""',
             '      for p in $PIDS; do',
-            '        fuid=$(stat -c %u "/proc/$p" 2>/dev/null || true)',
-            '        if [ -n "$fuid" ] && [ $((fuid / 100000)) -eq "$uid" ]; then',
+            '        fuid=$(stat -c %u "/proc/$p" 2>/dev/null || sed -n \'s/^Uid:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' "/proc/$p/status" 2>/dev/null | head -n 1 || true)',
+            '        case "$fuid" in ""|*[!0-9]*) continue ;; esac',
+            '        if [ $((fuid / 100000)) -eq "$uid" ]; then',
             '          UID_PIDS="${UID_PIDS}${UID_PIDS:+ }${p}"',
             '        fi',
             '      done',
@@ -1639,6 +1787,19 @@
       searchQuery = event.target.value.trim().toLowerCase();
       renderList();
     });
+
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          refreshRuntimeStates();
+        }
+      });
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("focus", () => {
+        refreshRuntimeStates();
+      });
+    }
 
     loadConfig();
   </script>

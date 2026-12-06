@@ -10,8 +10,8 @@
    - 对需进入 Java 层 Hook 的宿主：读取页对齐内存缓冲中的 `xposed_api.dex` 与 `classes*.dex`，按需通过 `memfd` 加载 `libdexkit*.so` 并初始化 ART 跳板池。
 2. **`postAppSpecialize` · 应用进程上下文**
    - 通过 `InMemoryDexClassLoader` 直接从内存加载模块 DEX，不在宿主数据目录落盘 `.dex` 或 `.so`，注册 `ZygiskEntry` 与 `DexKit` JNI 方法后启动 `HookEntrance`。
-3. **首次自动初始化、WebUI 与操作入口**
-   - 首次刷入自动探测并启用本机已安装的兼容应用及分身，升级刷入保留既有配置；内置离线 `webroot/index.html`，通过 KernelSU WebUI 搜索或勾选任意应用与分身读写 `scope.conf` 与持久化备份 `/data/adb/impad_ultra_scope.conf`，支持运行/缓存状态指示、按需开启持久化启动日志（`# @diag_log=1`），并在保存时自动停止状态变更的目标应用；亦可通过管理器 **「操作」**（`action.sh`）一键清理缓存并重载已勾选应用。
+3. **首次自动初始化与 WebUI**
+   - 首次刷入自动探测并启用本机已安装的兼容应用及分身，升级刷入保留既有配置；内置离线 `webroot/index.html`，通过 KernelSU WebUI 搜索或勾选任意应用与分身读写 `scope.conf` 与持久化备份 `/data/adb/impad_ultra_scope.conf`，支持运行/缓存状态指示、按需开启持久化启动日志（`# @diag_log=1`），并在保存时自动停止状态变更的目标应用。
 
 ## 构建
 

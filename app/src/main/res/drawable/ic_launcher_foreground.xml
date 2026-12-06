@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back blue horizontal Pad carved cleanly around the front phone's 3.25dp transparent moat -->
+    <path android:pathData="M45.5,28 H74.5 A9,9 0 0,1 83.5,37 V53.5 A9,9 0 0,1 74.5,62.5 H56.75 V45 A11.75,11.75 0 0,0 45,33.25 H37.32 A9,9 0 0,1 45.5,28 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="83.5"
+                android:endY="62.5"
+                android:startX="36.5"
+                android:startY="28"
+                android:type="linear">
+                <item android:color="#FF60A5FA" android:offset="0" />
+                <item android:color="#FF2563EB" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Front white vertical Phone -->
+    <path android:pathData="M33,36.5 H45 A8.5,8.5 0 0,1 53.5,45 V71 A8.5,8.5 0 0,1 45,79.5 H33 A8.5,8.5 0 0,1 24.5,71 V45 A8.5,8.5 0 0,1 33,36.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="39"
+                android:endY="79.5"
+                android:startX="39"
+                android:startY="36.5"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0" />
+                <item android:color="#FFE2E8F0" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Question mark on Phone -->
+    <path
+        android:pathData="M34.2,51.8 A5,5 0 1,1 42,56 C40.2,57.3 39,58.5 39,60.6"
+        android:strokeColor="#FF0F172A"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.8" />
+    <path
+        android:fillColor="#FF0F172A"
+        android:pathData="M39,64.4 A2.4,2.4 0 1,0 39,69.2 A2.4,2.4 0 1,0 39,64.4 Z" />
+    <!-- Checkmark on Pad -->
+    <path
+        android:pathData="M62.6,45.7 L67.6,50.7 L77.6,40.2"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.0" />
+</vector>
