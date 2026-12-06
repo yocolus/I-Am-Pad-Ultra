@@ -74,6 +74,22 @@ class DingTalkHookerTest {
         }
     }
 
+    @Suppress("unused")
+    private class FakeGlobalScanUrlProvider {
+        companion object {
+            @JvmStatic
+            fun getCnUrl(isPad: Boolean): String =
+                "https://login.dingtalk.com/oauth2/pad_call_back.htm?pad=$isPad"
+
+            @JvmStatic
+            fun getAlreadyGlobalUrl(): String =
+                "https://login.dingtalk.io/oauth2/pad_call_back.htm"
+
+            @JvmStatic
+            fun getNullUrl(): Any? = null
+        }
+    }
+
     private class RecordingHookBridge : IHookBridge {
         val callbacks = mutableMapOf<Member, IHookBridge.IMemberHookCallback>()
 
@@ -251,5 +267,44 @@ class DingTalkHookerTest {
         assertNull(param.throwable)
         assertEquals(listOf(false to false), manager.hideCalls)
         assertEquals(1, listener.noopScanCount)
+    }
+
+    @Test
+    fun globalPackageAndScanUrlRewrite_handleBothModernAndLegacyUrls() {
+        assertTrue(DingTalkHooker.isGlobalPackage("com.alibaba.dingtalk.global"))
+        assertTrue(DingTalkHooker.isGlobalPackage("com.alibaba.dingtalk.global.clone"))
+        assertFalse(DingTalkHooker.isGlobalPackage("com.alibaba.android.rimet"))
+
+        assertEquals(
+            "https://login.dingtalk.io/oauth2/pad_call_back.htm?a=1",
+            DingTalkHooker.rewriteGlobalScanLoginUrl("https://login.dingtalk.com/oauth2/pad_call_back.htm?a=1"),
+        )
+        assertEquals(
+            "https://example.com/path",
+            DingTalkHooker.rewriteGlobalScanLoginUrl("https://example.com/path"),
+        )
+
+        val (module, bridge) = newModule()
+        val cnMethod = FakeGlobalScanUrlProvider::class.java.getDeclaredMethod(
+            "getCnUrl",
+            Boolean::class.javaPrimitiveType,
+        )
+        val globalMethod = FakeGlobalScanUrlProvider::class.java.getDeclaredMethod("getAlreadyGlobalUrl")
+        val nullMethod = FakeGlobalScanUrlProvider::class.java.getDeclaredMethod("getNullUrl")
+
+        DingTalkHooker.hookGlobalScanLoginUrl(module, cnMethod)
+        DingTalkHooker.hookGlobalScanLoginUrl(module, globalMethod)
+        DingTalkHooker.hookGlobalScanLoginUrl(module, nullMethod)
+
+        val cnParam = dispatchHook(bridge, cnMethod, null, true)
+        val globalParam = dispatchHook(bridge, globalMethod, null)
+        val nullParam = dispatchHook(bridge, nullMethod, null)
+
+        assertNull(cnParam.throwable)
+        assertEquals("https://login.dingtalk.io/oauth2/pad_call_back.htm?pad=true", cnParam.result)
+        assertNull(globalParam.throwable)
+        assertEquals("https://login.dingtalk.io/oauth2/pad_call_back.htm", globalParam.result)
+        assertNull(nullParam.throwable)
+        assertNull(nullParam.result)
     }
 }

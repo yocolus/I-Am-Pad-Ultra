@@ -21,6 +21,7 @@ pub struct ImpPadModule {
     pub data_dir: String,
     pub process_name: String,
     pub enabled: bool,
+    pub diag_log: bool,
     // preloaded in preAppSpecialize & kept alive for InMemoryDexClassLoader
     pub dex_buffers: Vec<AlignedDexBuffer>,
     pub dexkit_handle: *mut c_void,
@@ -35,6 +36,7 @@ impl ImpPadModule {
             data_dir: String::new(),
             process_name: String::new(),
             enabled: false,
+            diag_log: false,
             dex_buffers: Vec::new(),
             dexkit_handle: std::ptr::null_mut(),
             module_classloader: None,
@@ -242,6 +244,11 @@ const DEXKIT_REL_PATH: &str = "payload/libdexkit32.so";
 
 const DEFAULT_ENABLED_ROOTS: &[&str] = &["com.tencent.mobileqq"];
 const SCOPE_CONF_REL_PATH: &CStr = c"scope.conf";
+const DIAG_LOG_DIRECTIVE: &str = "# @diag_log=1";
+
+fn parse_diag_log_flag(conf_text: Option<&str>) -> bool {
+    conf_text.is_some_and(|text| text.lines().any(|line| line.trim() == DIAG_LOG_DIRECTIVE))
+}
 
 fn parse_pkg_and_user(spec: &str) -> Option<(&str, UserScope)> {
     match spec.split_once('@') {
@@ -535,6 +542,7 @@ pub unsafe fn do_pre_app_specialize(module: &mut ImpPadModule, args: *mut AppSpe
     module.dex_buffers = dex_bufs;
     module.data_dir = app_data_dir;
     module.process_name = nice_name;
+    module.diag_log = parse_diag_log_flag(scope_conf.as_deref());
     module.enabled = true;
 }
 
@@ -610,7 +618,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
         module.env,
         entry_cls,
         c"init".as_ptr(),
-        c"(Ljava/lang/String;Z)V".as_ptr(),
+        c"(Ljava/lang/String;ZZ)V".as_ptr(),
     );
     if init_mid.is_null() {
         loge!("Zygisk: ZygiskEntry.init method not found");
@@ -633,7 +641,15 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
     }
 
     let j_dexkit_ok: libc::c_int = if dexkit_registered { 1 } else { 0 };
-    ((*fns).v1_6.CallStaticVoidMethod)(module.env, entry_cls, init_mid, j_process, j_dexkit_ok);
+    let j_diag_log: libc::c_int = if module.diag_log { 1 } else { 0 };
+    ((*fns).v1_6.CallStaticVoidMethod)(
+        module.env,
+        entry_cls,
+        init_mid,
+        j_process,
+        j_dexkit_ok,
+        j_diag_log,
+    );
     let failed = ((*fns).v1_6.ExceptionCheck)(module.env) != JNI_FALSE;
     if failed {
         ((*fns).v1_6.ExceptionDescribe)(module.env);
@@ -641,11 +657,12 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
         loge!("Zygisk: ZygiskEntry.init failed");
     } else {
         logi!(
-            "Zygisk: ZygiskEntry.init completed for {} (uid={}, user={}, dexkit={})",
+            "Zygisk: ZygiskEntry.init completed for {} (uid={}, user={}, dexkit={}, diag_log={})",
             module.process_name,
             libc::getuid(),
             libc::getuid() / 100_000,
-            dexkit_registered
+            dexkit_registered,
+            module.diag_log
         );
     }
 
@@ -881,5 +898,18 @@ mod tests {
         assert!(host_uses_dexkit(HostKind::Generic));
         assert!(!host_uses_dexkit(HostKind::NoDexKit));
         assert!(!host_uses_dexkit(HostKind::QqCow));
+    }
+
+    #[test]
+    fn diag_log_directive_defaults_off_and_is_ignored_by_scope_parser() {
+        assert!(!parse_diag_log_flag(None));
+        assert!(!parse_diag_log_flag(Some("# I'm Pad Ultra\ncom.tencent.mm@0\n")));
+        assert!(!parse_diag_log_flag(Some("# @diag_log=0\ncom.tencent.mm@0\n")));
+        let enabled_conf = "# I'm Pad Ultra\r\n  # @diag_log=1  \r\ncom.tencent.mm@0\r\n";
+        assert!(parse_diag_log_flag(Some(enabled_conf)));
+        let entries = parse_scope_conf(enabled_conf);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].pkg, "com.tencent.mm");
+        assert_eq!(entries[0].user_scope, UserScope::Single(0));
     }
 }

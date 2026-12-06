@@ -1,6 +1,8 @@
 package io.github.ezta23x.impadultra.core
 
+import io.github.ezta23x.impadultra.zygisk.EmbeddedXposedInterface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -82,7 +84,7 @@ class DexMethodCacheTest {
 
         val reloaded = DexMethodCache.forTesting(cacheDir, "200_1000_25")
         assertEquals(DexMethodCache.OPTIONAL_ABSENT_SENTINEL, reloaded.getRaw("m_w3"))
-        assertNull(reloaded.tryLoadCached("m_w3", DexMethodCacheTest::class.java.classLoader))
+        assertNull(reloaded.tryLoadCached("m_w3", DexMethodCacheTest::class.java.classLoader!!))
         assertEquals(DexMethodCache.OPTIONAL_ABSENT_SENTINEL, reloaded.getRaw("m_w3"))
 
         val invalidated = DexMethodCache.forTesting(cacheDir, "201_2000_25")
@@ -149,6 +151,28 @@ class DexMethodCacheTest {
         val reloaded = DexMethodCache.forTesting(cacheDir, "500_1000_25")
         assertEquals("Lcom/example/A;->a()Z", reloaded.getRaw("m_a"))
         assertEquals("Lcom/example/B;->b()Z", reloaded.getRaw("m_b"))
+    }
+
+    @Test
+    fun coldReadOnEmptyDirDoesNotWriteFilesAndCleanupRemovesLockFile() {
+        val dataDir = tempFolder.newFolder("host_cleanup")
+        val codeCache = File(dataDir, "code_cache").apply { mkdirs() }
+        val coldReader = DexMethodCache.forTesting(codeCache, "600_1000_25")
+
+        assertNull(coldReader.getRaw("m_missing"))
+        assertFalse(File(codeCache, DexMethodCache.CACHE_FILE_NAME).exists())
+        assertFalse(File(codeCache, DexMethodCache.LOCK_FILE_NAME).exists())
+
+        coldReader.putRaw("m_a", "Lcom/example/A;->a()Z")
+        val logFile = File(codeCache, EmbeddedXposedInterface.DIAG_LOG_FILE_NAME).apply { writeText("diag\n") }
+        assertTrue(File(codeCache, DexMethodCache.CACHE_FILE_NAME).isFile)
+        assertTrue(File(codeCache, DexMethodCache.LOCK_FILE_NAME).isFile)
+        assertTrue(logFile.isFile)
+
+        DexMethodCache.cleanupLegacyTraces(dataDir.absolutePath, removeMethodCache = true)
+        assertFalse(File(codeCache, DexMethodCache.CACHE_FILE_NAME).exists())
+        assertFalse(File(codeCache, DexMethodCache.LOCK_FILE_NAME).exists())
+        assertFalse(logFile.exists())
     }
 
     @Suppress("unused")

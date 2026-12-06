@@ -1,17 +1,25 @@
 package io.github.ezta23x.impadultra.zygisk
 
+import android.util.Log
 import io.github.ezta23x.impadultra.bridge.IHookBridge
 import io.github.libxposed.api.XposedInterface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Member
 import java.lang.reflect.Method
 
 class EmbeddedXposedInterfaceTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Suppress("unused")
     class Target {
@@ -164,5 +172,30 @@ class EmbeddedXposedInterfaceTest {
 
         assertNull(param.throwable)
         assertEquals("pad", target.lastUpdatedDeviceType)
+    }
+
+    @Test
+    fun diagLog_defaultsOffAndAtomicallyTrimsWhenEnabled() {
+        val dataDir = tempFolder.newFolder("diag_host")
+        val logFile = File(dataDir, "code_cache/${EmbeddedXposedInterface.DIAG_LOG_FILE_NAME}")
+
+        val disabled = EmbeddedXposedInterface(FakeHookBridge())
+        disabled.recordDiagLine(Log.INFO, "TestTag", "must not create file when disabled")
+        assertFalse(logFile.exists())
+
+        val enabled = EmbeddedXposedInterface(FakeHookBridge())
+        enabled.attachDiagLogDir(dataDir.absolutePath, "com.tencent.mm")
+        enabled.recordDiagLine(Log.DEBUG, "TestTag", "debug suppressed")
+        assertFalse(logFile.exists())
+
+        val payload = "X".repeat(380)
+        repeat(80) { idx ->
+            enabled.recordDiagLine(Log.INFO, "TestTag", "entry-$idx-$payload")
+        }
+        assertTrue(logFile.isFile)
+        assertTrue(logFile.length() <= 16 * 1024L + 512L)
+        val content = logFile.readText(Charsets.UTF_8)
+        assertTrue(content.contains("entry-79-"))
+        assertFalse(content.contains("entry-0-"))
     }
 }

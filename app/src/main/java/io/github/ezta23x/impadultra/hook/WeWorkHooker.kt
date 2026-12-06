@@ -26,12 +26,16 @@ internal class WeWorkHooker : AppHooker {
             val methods = runCatching {
                 serviceImpl
                     .resolve()
+                    .optional(true)
                     .method {
                         name { it.startsWith("isAndroidPad") }
                         emptyParameters()
                         returnType(Boolean::class)
                     }.map { it.self }.filter {
-                        !Modifier.isAbstract(it.modifiers) && !it.isBridge && !it.isSynthetic
+                        !Modifier.isAbstract(it.modifiers) &&
+                            !Modifier.isNative(it.modifiers) &&
+                            !it.isBridge &&
+                            !it.isSynthetic
                     }
             }.getOrDefault(emptyList())
             module.hookAllToReturn(

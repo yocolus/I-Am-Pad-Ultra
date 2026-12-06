@@ -100,8 +100,8 @@
     }
     .toolbar {
       display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
+      flex-wrap: nowrap;
+      gap: 6px;
       margin-bottom: 12px;
     }
     .diag-panel {
@@ -169,6 +169,19 @@
     }
     .tool-btn:active:not(:disabled) { transform: scale(0.96); opacity: 0.75; }
     .tool-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .toolbar .tool-btn {
+      flex: 1 1 auto;
+      min-width: 0;
+      white-space: nowrap;
+      font-size: clamp(11px, 3.1vw, 12.5px);
+      padding: 6px clamp(4px, 2vw, 10px);
+    }
+    .tool-btn.active-warn {
+      background: var(--warn-soft);
+      border-color: var(--warn);
+      color: var(--warn);
+      font-weight: 600;
+    }
     .section-title {
       margin: 14px 2px 6px;
       font-size: 12px;
@@ -342,9 +355,10 @@
   </div>
 
   <div class="toolbar">
-    <button class="tool-btn" type="button" onclick="selectCompatibleAll()">全选可兼容</button>
+    <button class="tool-btn" type="button" onclick="selectCompatibleAll()">全选兼容</button>
     <button class="tool-btn" type="button" onclick="clearSelection()">清空</button>
     <button id="btn-diag" class="tool-btn" type="button" onclick="copyDiagnostics()">复制诊断信息</button>
+    <button id="btn-diag-log" class="tool-btn" type="button" onclick="toggleDiagLog()">日志: 关</button>
   </div>
 
   <div id="sections-root"></div>
@@ -386,14 +400,19 @@
     ];
 
     const SELF_PKG = "io.github.ezta23x.impadultra";
+    const DIAG_LOG_DIRECTIVE = "# @diag_log=1";
     const PKG_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
     const HINT_RE = /^[a-z]+$/;
 
     let selectedSet = new Set(["com.tencent.mobileqq@0"]);
     let savedBaselineSet = new Set(["com.tencent.mobileqq@0"]);
     let savedHints = new Map();
+    let diagLogEnabled = false;
+    let savedDiagLogEnabled = false;
     let userMetaMap = new Map([[0, "主空间"]]);
     let installedMap = new Map();
+    let enumeratedUsers = new Set();
+    let allUsersEnumerated = false;
     let compatItems = [];
     let otherItems = [];
     let previewMode = false;
@@ -426,9 +445,9 @@
       if (userId === 0) return null;
       const rawName = (userMetaMap.get(userId) || "").toLowerCase();
       if (rawName.includes("work") || rawName.includes("工作")) {
-        return "工作资料 · User " + userId;
+        return "工作资料";
       }
-      return "分身 · User " + userId;
+      return "分身";
     }
 
     function classifyKnown(pkg) {
@@ -463,11 +482,34 @@
     }
 
     function isDirty() {
+      if (diagLogEnabled !== savedDiagLogEnabled) return true;
       if (selectedSet.size !== savedBaselineSet.size) return true;
       for (const key of selectedSet) {
         if (!savedBaselineSet.has(key)) return true;
       }
       return false;
+    }
+
+    function renderDiagLogButton() {
+      const btn = document.getElementById("btn-diag-log");
+      if (!btn) return;
+      btn.textContent = diagLogEnabled ? "日志: 开" : "日志: 关";
+      btn.classList.toggle("active-warn", diagLogEnabled);
+      btn.setAttribute("aria-pressed", diagLogEnabled ? "true" : "false");
+    }
+
+    function toggleDiagLog() {
+      diagLogEnabled = !diagLogEnabled;
+      renderDiagLogButton();
+      updateStatus();
+      if (diagLogEnabled) {
+        showBanner(
+          "已开启持久化启动日志：点「保存」生效，复现后点「复制诊断信息」获取（位于 /data/user/<uid>/<包名>/code_cache/.oat_profile_log，排障后建议关闭）",
+          "warn"
+        );
+      } else {
+        showBanner("已关闭持久化启动日志：点「保存」生效并自动清理已有日志文件", "ok");
+      }
     }
 
     function updateStatus() {
@@ -566,6 +608,8 @@
           const uniquePkgs = new Set();
           const rawInstances = [];
           const seenKeys = new Set();
+          const discoveredUids = new Set();
+          const okUids = new Set();
 
           for (const rawLine of res.stdout.replace(/\r/g, "").split("\n")) {
             const line = rawLine.trim();
@@ -586,6 +630,7 @@
               const uid = Number(line.slice(9).trim());
               if (!Number.isNaN(uid) && uid >= 0) {
                 currentUid = uid;
+                discoveredUids.add(uid);
                 if (!users.has(uid)) {
                   users.set(uid, uid === 0 ? "主空间" : "User " + uid);
                 }
@@ -600,6 +645,7 @@
             if (!line.startsWith("package:")) continue;
             const pkg = line.slice(8).trim();
             if (!isValidPkg(pkg)) continue;
+            okUids.add(currentUid);
             const key = makeKey(pkg, currentUid);
             if (seenKeys.has(key)) continue;
             if (!inSystem || classifyKnown(pkg) !== null || configuredPkgs.has(pkg)) {
@@ -620,6 +666,8 @@
               });
             }
             userMetaMap = users;
+            enumeratedUsers = okUids;
+            allUsersEnumerated = discoveredUids.size > 0 && [...discoveredUids].every((u) => okUids.has(u));
             previewMode = false;
             return discovered;
           }
@@ -657,6 +705,8 @@
               });
             }
             userMetaMap = users;
+            enumeratedUsers = new Set([0]);
+            allUsersEnumerated = false;
             previewMode = false;
             return discovered;
           }
@@ -665,6 +715,8 @@
 
       previewMode = true;
       userMetaMap = new Map([[0, "主空间"]]);
+      enumeratedUsers = new Set();
+      allUsersEnumerated = false;
       for (const app of KNOWN_APPS) {
         discovered.set(makeKey(app.pkg, 0), { pkg: app.pkg, userId: 0, label: app.name });
       }
@@ -918,6 +970,7 @@
       const configuredPkgs = new Set();
       let execOk = true;
       let useDefault = false;
+      let parsedDiagLog = false;
 
       if (res.errno !== 0) {
         execOk = false;
@@ -930,7 +983,12 @@
         if (marker.startsWith("__FOUND__:")) {
           for (let i = firstNonEmptyIdx + 1; i < lines.length; i++) {
             const line = lines[i].trim();
-            if (!line || line.startsWith("#")) continue;
+            if (!line) continue;
+            if (line === DIAG_LOG_DIRECTIVE) {
+              parsedDiagLog = true;
+              continue;
+            }
+            if (line.startsWith("#")) continue;
             const parsed = parseScopeLine(line);
             if (!parsed) continue;
             rawEntries.push(parsed);
@@ -976,7 +1034,7 @@
             }
             if (!matchedAny) {
               const fallbackKey = makeKey(entry.pkg, 0);
-              if (canPruneUninstalled) {
+              if (canPruneUninstalled && allUsersEnumerated) {
                 staleKeys.push(fallbackKey);
               } else {
                 parsedSet.add(fallbackKey);
@@ -985,7 +1043,7 @@
             }
           } else {
             const key = makeKey(entry.pkg, entry.userScope);
-            if (canPruneUninstalled && !installedMap.has(key)) {
+            if (canPruneUninstalled && enumeratedUsers.has(entry.userScope) && !installedMap.has(key)) {
               staleKeys.push(key);
             } else {
               parsedSet.add(key);
@@ -998,6 +1056,9 @@
       let prunedPersisted = false;
       if (!useDefault && canPruneUninstalled && staleKeys.length > 0) {
         const persistArgs = ["'# I'\\''m Pad Ultra Zygisk scope'"];
+        if (parsedDiagLog) {
+          persistArgs.push("'" + DIAG_LOG_DIRECTIVE + "'");
+        }
         for (const key of parsedSet) {
           if (!isValidKey(key)) continue;
           const h = hints.get(key);
@@ -1030,6 +1091,9 @@
       selectedSet = parsedSet;
       savedBaselineSet = prunedPersisted ? new Set(parsedSet) : new Set([...parsedSet, ...staleKeys]);
       savedHints = hints;
+      diagLogEnabled = parsedDiagLog;
+      savedDiagLogEnabled = parsedDiagLog;
+      renderDiagLogButton();
       rebuildSections();
       renderList();
 
@@ -1042,10 +1106,20 @@
 
     function setButtonLoading(btn, loading, loadingText, idleText) {
       if (!btn) return;
-      btn.disabled = loading;
       if (loading) {
+        if (btn.classList.contains("tool-btn") && !btn.style.width) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width > 0) {
+            btn.style.width = Math.ceil(rect.width) + "px";
+            btn.style.flex = "0 0 auto";
+          }
+        }
+        btn.disabled = true;
         btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span><span>' + loadingText + '</span>';
       } else {
+        btn.disabled = false;
+        btn.style.width = "";
+        btn.style.flex = "";
         btn.textContent = idleText;
       }
     }
@@ -1069,9 +1143,10 @@
         const newlyDisabledKeys = [...savedBaselineSet].filter(
           (k) => !selectedSet.has(k) && isValidKey(k)
         );
+        const diagLogChanged = diagLogEnabled !== savedDiagLogEnabled;
         const changedSet = new Set();
         for (const k of enabledKeys) {
-          if (!savedBaselineSet.has(k)) changedSet.add(k);
+          if (!savedBaselineSet.has(k) || diagLogChanged) changedSet.add(k);
         }
         for (const k of newlyDisabledKeys) {
           changedSet.add(k);
@@ -1093,6 +1168,9 @@
         }
 
         const printfArgs = ["'# I'\\''m Pad Ultra Zygisk scope'"];
+        if (diagLogEnabled) {
+          printfArgs.push("'" + DIAG_LOG_DIRECTIVE + "'");
+        }
         for (const entry of staticEntries) {
           printfArgs.push("'" + entry + "'");
         }
@@ -1154,7 +1232,9 @@
             "for key in " + cacheCleanKeys.join(" ") + "; do",
             '  pkg="${key%@*}"; uid="${key#*@}"',
             '  cdir="/data/user/$uid/$pkg/code_cache"',
-            '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_rt_*',
+            diagLogEnabled
+              ? '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_rt_*'
+              : '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log',
             "done"
           );
         }
@@ -1164,7 +1244,7 @@
             "for key in " + newlyDisabledKeys.join(" ") + "; do",
             '  pkg="${key%@*}"; uid="${key#*@}"',
             '  cdir="/data/user/$uid/$pkg/code_cache"',
-            '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_log',
+            '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_meta.lock "$cdir"/.oat_profile_log',
             "done"
           );
         }
@@ -1198,6 +1278,8 @@
             savedHints.delete(k);
           }
           savedBaselineSet = new Set(enabledKeys);
+          savedDiagLogEnabled = diagLogEnabled;
+          renderDiagLogButton();
           rebuildSections();
           renderList();
           const msg = changedKeys.length > 0
@@ -1317,6 +1399,9 @@
             'else',
             '  echo "(not found)"',
             'fi',
+            'DIAG_LOG="off"',
+            '[ -n "$CONF" ] && tr -d "\\r" < "$CONF" | sed "s/^[[:space:]]*//;s/[[:space:]]*$//" | grep -qx "# @diag_log=1" 2>/dev/null && DIAG_LOG="on"',
+            'echo "diag_log: $DIAG_LOG"',
             'echo "--- scoped app state ---"',
             'if [ -n "$CONF" ]; then',
             '  while IFS= read -r raw_line; do',
@@ -1324,38 +1409,53 @@
             '    [ -n "$line" ] || continue',
             '    target="${line%%=*}"',
             '    case "$target" in',
-            '      *@*) pkg="${target%@*}"; uid="${target#*@}" ;;',
-            '      *) pkg="$target"; uid="0" ;;',
+            '      *@*) pkg="${target%@*}"; uid_spec="${target#*@}" ;;',
+            '      *) pkg="$target"; uid_spec="all" ;;',
             '    esac',
-            '    [ "$uid" = "all" ] && uid="0"',
-            '    echo "[${pkg}@${uid}]"',
+            '    UID_LIST=""',
+            '    if [ "$uid_spec" = "all" ]; then',
+            '      for ud in /data/user/[0-9]*/"$pkg"; do',
+            '        [ -d "$ud" ] || continue',
+            '        up=${ud%/"$pkg"}; u=${up##*/}',
+            '        UID_LIST="$UID_LIST $u"',
+            '      done',
+            '      [ -n "$UID_LIST" ] || UID_LIST="0"',
+            '    else',
+            '      UID_LIST="$uid_spec"',
+            '    fi',
             '    PIDS=$(pidof "$pkg" 2>/dev/null || true)',
-            '    echo "  pids: ${PIDS:-none}"',
-            '    BASE="/data/user/${uid}/${pkg}"',
-            '    META="${BASE}/code_cache/.oat_profile_meta"',
-            '    if [ -f "$META" ]; then',
-            '      SZ=$(wc -c < "$META" 2>/dev/null | tr -d " ")',
-            '      FP=$(grep "^_fp=" "$META" 2>/dev/null | head -1 | cut -d= -f2-)',
-            '      KEYS=$(grep -v "^#" "$META" 2>/dev/null | grep "=" | cut -d= -f1 | grep -v "^_fp$" | tr "\\n" "," | sed "s/,$//")',
-            '      echo "  cache: present (${SZ:-?}B) fp=${FP:-none} keys=${KEYS:-none}"',
-            '    else',
-            '      echo "  cache: missing"',
-            '    fi',
-            '    TINKER="${BASE}/tinker"',
-            '    if [ -d "$TINKER" ]; then',
-            '      PDIRS=$(ls -1 "$TINKER" 2>/dev/null | grep "^patch-" | tr "\\n" "," | sed "s/,$//")',
-            '      PINFO="no"; [ -f "$TINKER/patch.info" ] && PINFO="yes"',
-            '      echo "  tinker: dir=present patch.info=${PINFO} patches=${PDIRS:-none}"',
-            '    else',
-            '      echo "  tinker: none"',
-            '    fi',
-            '    DLOG="${BASE}/code_cache/.oat_profile_log"',
-            '    if [ -f "$DLOG" ]; then',
-            '      echo "  startup_log (tail 35):"',
-            '      tail -n 35 "$DLOG" 2>/dev/null | sed "s/^/    /"',
-            '    else',
-            '      echo "  startup_log: missing"',
-            '    fi',
+            '    for uid in $UID_LIST; do',
+            '      case "$uid" in ""|*[!0-9]*) continue ;; esac',
+            '      echo "[${pkg}@${uid}]"',
+            '      echo "  pids: ${PIDS:-none}"',
+            '      BASE="/data/user/${uid}/${pkg}"',
+            '      META="${BASE}/code_cache/.oat_profile_meta"',
+            '      if [ -f "$META" ]; then',
+            '        SZ=$(wc -c < "$META" 2>/dev/null | tr -d " ")',
+            '        FP=$(grep "^_fp=" "$META" 2>/dev/null | head -1 | cut -d= -f2-)',
+            '        KEYS=$(grep -v "^#" "$META" 2>/dev/null | grep "=" | cut -d= -f1 | grep -v "^_fp$" | tr "\\n" "," | sed "s/,$//")',
+            '        echo "  cache: present (${SZ:-?}B) fp=${FP:-none} keys=${KEYS:-none}"',
+            '      else',
+            '        echo "  cache: missing"',
+            '      fi',
+            '      TINKER="${BASE}/tinker"',
+            '      if [ -d "$TINKER" ]; then',
+            '        PDIRS=$(ls -1 "$TINKER" 2>/dev/null | grep "^patch-" | tr "\\n" "," | sed "s/,$//")',
+            '        PINFO="no"; [ -f "$TINKER/patch.info" ] && PINFO="yes"',
+            '        echo "  tinker: dir=present patch.info=${PINFO} patches=${PDIRS:-none}"',
+            '      else',
+            '        echo "  tinker: none"',
+            '      fi',
+            '      DLOG="${BASE}/code_cache/.oat_profile_log"',
+            '      if [ -f "$DLOG" ]; then',
+            '        echo "  startup_log (tail 35):"',
+            '        tail -n 35 "$DLOG" 2>/dev/null | sed "s/^/    /"',
+            '      elif [ "$DIAG_LOG" = "on" ]; then',
+            '        echo "  startup_log: missing"',
+            '      else',
+            '        echo "  startup_log: disabled (可点击 WebUI「日志」开启)"',
+            '      fi',
+            '    done',
             '  done < "$CONF"',
             'else',
             '  echo "(no scope.conf)"',

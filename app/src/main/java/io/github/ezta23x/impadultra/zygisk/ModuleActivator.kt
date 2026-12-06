@@ -20,6 +20,7 @@ object ModuleActivator {
         appInfo: ApplicationInfo,
         hostLoader: ClassLoader,
         processName: String? = null,
+        diagLogEnabled: Boolean = false,
     ): Boolean {
         return try {
             val moduleLoader = ModuleActivator::class.java.classLoader
@@ -33,7 +34,9 @@ object ModuleActivator {
             wrapper.attachFramework(embedded)
 
             val resolvedProc = processName?.takeIf { it.isNotBlank() } ?: appInfo.processName ?: appInfo.packageName
-            embedded.attachDiagLogDir(appInfo.dataDir, resolvedProc)
+            if (diagLogEnabled) {
+                embedded.attachDiagLogDir(appInfo.dataDir, resolvedProc)
+            }
             val loadedParam = synthesizeModuleLoadedParam(resolvedProc, moduleLoader)
             entrance.onModuleLoaded(loadedParam)
 

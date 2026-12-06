@@ -81,6 +81,7 @@ internal class DexMethodCache private constructor(
 
                 if (removeMethodCache) {
                     File(codeCache, CACHE_FILE_NAME).takeIf { it.exists() }?.delete()
+                    File(codeCache, LOCK_FILE_NAME).takeIf { it.exists() }?.delete()
                     File(codeCache, DIAG_LOG_FILE_NAME).takeIf { it.exists() }?.delete()
                 }
                 codeCache.listFiles()?.forEach { file ->
@@ -271,6 +272,7 @@ internal class DexMethodCache private constructor(
         finders: Map<String, DexKitBridge.() -> DexMethod>,
         optionalFinders: Map<String, DexKitBridge.() -> DexMethod?> = emptyMap(),
         invalidateOnFailure: Boolean = true,
+        persistOptionalAbsent: Boolean = true,
         callerFilter: (targetKey: String, targetMethod: Method, callerClassName: String, optionalMethods: Map<String, Method?>) -> Boolean =
             { _, _, _, _ -> true },
     ): ResolvedHooks = synchronized(lock) {
@@ -287,7 +289,12 @@ internal class DexMethodCache private constructor(
 
         DexKitLoader.ensureLoaded()
         DexKitBridge.create(classLoader, true).use { bridge ->
-            val combined = resolveAndRecordMissing(bridge, classLoader, partitioned)
+            val combined = resolveAndRecordMissing(
+                bridge = bridge,
+                classLoader = classLoader,
+                partitioned = partitioned,
+                persistOptionalAbsent = persistOptionalAbsent,
+            )
             val callerExecutables = LinkedHashMap<String, Executable>()
             for ((targetKey, targetMethod) in combined.methods) {
                 val callers = bridge.getMethodData(targetMethod)?.callers.orEmpty()
@@ -358,6 +365,7 @@ internal class DexMethodCache private constructor(
         bridge: DexKitBridge,
         classLoader: ClassLoader,
         partitioned: PartitionedTargets,
+        persistOptionalAbsent: Boolean = true,
     ): ResolvedMethods {
         val newlyFound = LinkedHashMap<String, DexMethod>(partitioned.missing.size)
         for ((key, finder) in partitioned.missing) {
@@ -396,10 +404,11 @@ internal class DexMethodCache private constructor(
         }
         for ((key, dexMethod) in newlyFoundOptional) {
             val method = newlyResolvedOptional[key]
-            recordProperty(
-                key,
-                if (method != null && dexMethod != null) dexMethod.serialize() else OPTIONAL_ABSENT_SENTINEL,
-            )
+            if (method != null && dexMethod != null) {
+                recordProperty(key, dexMethod.serialize())
+            } else if (persistOptionalAbsent) {
+                recordProperty(key, OPTIONAL_ABSENT_SENTINEL)
+            }
             logger(Log.DEBUG, TAG, "Resolved optional [$key]: $method")
         }
 
@@ -463,7 +472,9 @@ internal class DexMethodCache private constructor(
             dirtyEntries.clear()
             removedKeys.clear()
             props.setProperty(KEY_FINGERPRINT, hostFingerprint)
-            flushProps()
+            if (savedFingerprint != null || (file != null && file.isFile)) {
+                flushProps()
+            }
             if (savedFingerprint != null) {
                 logger(
                     Log.INFO,
@@ -579,9 +590,11 @@ internal class DexMethodCache private constructor(
                 dirtyEntries.forEach { (k, v) -> merged.setProperty(k, v) }
                 merged.setProperty(KEY_FINGERPRINT, hostFingerprint)
 
+                @Suppress("DEPRECATION")
+                val tid = Thread.currentThread().id
                 val tmp = File(
                     parent,
-                    "${file.name}.${android.os.Process.myPid()}.${Thread.currentThread().id}.tmp",
+                    "${file.name}.${android.os.Process.myPid()}.$tid.tmp",
                 )
                 try {
                     tmp.outputStream().buffered().use { out ->

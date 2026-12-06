@@ -187,15 +187,17 @@ internal class WeChatHooker : AppHooker {
     ): Boolean {
         val cache = DexMethodCache(module, context)
         val invalidateOnFailure = !isEarlyAttempt
+        val isPreAttach = !isEarlyAttempt && !refreshDeviceTypeAfterHook
 
         return runCatching {
             if (isPushProcess(processName)) {
                 val cachedFoldable = cache.tryLoadCached("m_w2", classLoader, invalidateOnFailure)
-                val (workerReady, cachedWorker) = if (isEarlyAttempt) {
-                    tryLoadOptionalCached(cache, "m_w3", classLoader)
-                } else {
-                    true to cache.tryLoadCached("m_w3", classLoader, invalidateOnFailure)
-                }
+                val (workerReady, cachedWorker) = tryLoadOptionalCached(
+                    cache = cache,
+                    cacheKey = "m_w3",
+                    classLoader = classLoader,
+                    invalidateOnFailure = invalidateOnFailure,
+                )
                 val cachedCallers = cache.tryLoadCachedCallers(
                     CALLERS_CACHE_KEY,
                     classLoader,
@@ -234,6 +236,7 @@ internal class WeChatHooker : AppHooker {
                 finders = finders,
                 optionalFinders = optionalFinders,
                 invalidateOnFailure = invalidateOnFailure,
+                persistOptionalAbsent = !isPreAttach,
                 callerFilter = { key, targetMethod, callerCls, opt ->
                     if (key == "m_w1" || callerCls == targetMethod.declaringClass.name) {
                         true
@@ -253,6 +256,14 @@ internal class WeChatHooker : AppHooker {
             val workerProfileClass = workerProfileMethod?.declaringClass?.name
 
             if (isPushProcess(processName)) {
+                if (isPreAttach && workerProfileMethod == null) {
+                    module.log(
+                        Log.INFO,
+                        TAG,
+                        "WeChat :push pre-attach scan missing m_w3, deferring to attach",
+                    )
+                    return@runCatching false
+                }
                 module.hookToReturn(isFoldableOrTablet, true, protective = true)
                 val (deoptimized, total) = deoptimizePushCallers(
                     module = module,
@@ -273,6 +284,14 @@ internal class WeChatHooker : AppHooker {
             val checkLoginAsPad = resolved.methods.getValue("m_w1")
             val loginUtilClass = resolved.optionalMethods["m_w4"]?.declaringClass?.name
             val manualAuthClass = resolved.optionalMethods["m_w5"]?.declaringClass?.name
+            if (isPreAttach && (workerProfileClass == null || loginUtilClass == null)) {
+                module.log(
+                    Log.INFO,
+                    TAG,
+                    "WeChat pre-attach scan missing anchors (w3=${workerProfileClass != null}, w4=${loginUtilClass != null}), deferring to attach",
+                )
+                return@runCatching false
+            }
 
             applyMainProcessHooks(
                 module = module,
@@ -306,11 +325,12 @@ internal class WeChatHooker : AppHooker {
         cache: DexMethodCache,
         cacheKey: String,
         classLoader: ClassLoader,
+        invalidateOnFailure: Boolean = false,
     ): Pair<Boolean, Method?> {
         val raw = cache.getRaw(cacheKey)?.trim()
         if (raw.isNullOrEmpty()) return false to null
         if (raw == DexMethodCache.OPTIONAL_ABSENT_SENTINEL) return true to null
-        val method = cache.tryLoadCached(cacheKey, classLoader, invalidateOnFailure = false)
+        val method = cache.tryLoadCached(cacheKey, classLoader, invalidateOnFailure = invalidateOnFailure)
             ?: return false to null
         return true to method
     }
@@ -441,10 +461,12 @@ internal class WeChatHooker : AppHooker {
             }
             field?.apply { isAccessible = true }?.get(tinkerApp) as? ClassLoader
         }.getOrNull()
+        // If Tinker has already switched mCurrentClassLoader away from context.classLoader, defer
+        // to later Tinker hooks so scans/caches run against the final patched ClassLoader.
         return if (currentLoader != null && currentLoader !== contextLoader) {
             null
         } else {
-            currentLoader ?: contextLoader
+            contextLoader
         }
     }
 

@@ -65,9 +65,12 @@ internal class XhsHooker : AppHooker {
 
     internal fun installHooksForClass(module: XposedModule, clazz: Class<*>) {
         val isHookable: (java.lang.reflect.Method) -> Boolean = { method ->
-            !Modifier.isAbstract(method.modifiers) && !method.isBridge && !method.isSynthetic
+            !Modifier.isAbstract(method.modifiers) &&
+                !Modifier.isNative(method.modifiers) &&
+                !method.isBridge &&
+                !method.isSynthetic
         }
-        clazz.resolve().run {
+        clazz.resolve().optional(true).run {
             val deviceTypeMethods = runCatching {
                 method {
                     name("getDeviceType")

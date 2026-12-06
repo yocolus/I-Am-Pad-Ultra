@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Zygisk JVM entry point (impadultra edition).
  *
  * Called from Rust postAppSpecialize:
- *   ZygiskEntry.init(processName, dexKitRegistered)
+ *   ZygiskEntry.init(processName, dexKitRegistered, diagLogEnabled)
  */
 @Keep
 object ZygiskEntry {
@@ -35,12 +35,13 @@ object ZygiskEntry {
     fun init(
         processName: String,
         dexKitRegistered: Boolean,
+        diagLogEnabled: Boolean,
     ) {
         synchronized(entryLock) {
             if (moduleStarted.get()) return
 
             try {
-                Log.i(TAG, "init process=$processName dexKitRegistered=$dexKitRegistered")
+                Log.i(TAG, "init process=$processName dexKitRegistered=$dexKitRegistered diagLog=$diagLogEnabled")
 
                 val targetRoot = processName.substringBefore(':')
                 if (targetRoot.isBlank()) {
@@ -77,7 +78,14 @@ object ZygiskEntry {
                                 val ai = param.args.getOrNull(0) as? ApplicationInfo ?: return
                                 if (ai.packageName != targetRoot) return
                                 val factory = param.result ?: return
-                                installFinalClassLoaderHook(bridge, embedded, factory, targetRoot, processName)
+                                installFinalClassLoaderHook(
+                                    bridge = bridge,
+                                    embedded = embedded,
+                                    appComponentFactory = factory,
+                                    targetRoot = targetRoot,
+                                    processName = processName,
+                                    diagLogEnabled = diagLogEnabled,
+                                )
                             }
                         },
                         priority = 10000,
@@ -108,6 +116,7 @@ object ZygiskEntry {
                                     hostLoader = cl,
                                     targetRoot = targetRoot,
                                     processName = processName,
+                                    diagLogEnabled = diagLogEnabled,
                                 )
                             }
 
@@ -141,6 +150,7 @@ object ZygiskEntry {
                                         hostLoader = app.classLoader,
                                         targetRoot = targetRoot,
                                         processName = processName,
+                                        diagLogEnabled = diagLogEnabled,
                                     )
                                 } finally {
                                     if (prev == null) {
@@ -175,10 +185,11 @@ object ZygiskEntry {
         hostLoader: ClassLoader?,
         targetRoot: String,
         processName: String,
+        diagLogEnabled: Boolean,
     ) {
         if (ai == null || hostLoader == null || ai.packageName != targetRoot) return
         if (!activatedPackages.add(targetRoot)) return
-        ModuleActivator.start(embedded, ai, hostLoader, processName)
+        ModuleActivator.start(embedded, ai, hostLoader, processName, diagLogEnabled)
     }
 
     private fun installFinalClassLoaderHook(
@@ -187,6 +198,7 @@ object ZygiskEntry {
         appComponentFactory: Any,
         targetRoot: String,
         processName: String,
+        diagLogEnabled: Boolean,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val factoryClass = appComponentFactory.javaClass
@@ -208,7 +220,7 @@ object ZygiskEntry {
                         if (param.throwable != null) return
                         val ai = param.args.getOrNull(1) as? ApplicationInfo ?: return
                         val hostLoader = param.result as? ClassLoader ?: return
-                        activateOnce(embedded, ai, hostLoader, targetRoot, processName)
+                        activateOnce(embedded, ai, hostLoader, targetRoot, processName, diagLogEnabled)
                     }
                 },
                 priority = 10,

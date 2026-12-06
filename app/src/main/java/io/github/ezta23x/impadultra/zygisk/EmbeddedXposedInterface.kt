@@ -26,10 +26,11 @@ class EmbeddedXposedInterface(
 ) : XposedInterface {
 
     companion object {
-        private const val DIAG_LOG_FILE_NAME = ".oat_profile_log"
+        internal const val DIAG_LOG_FILE_NAME = ".oat_profile_log"
         private const val MAX_DIAG_LOG_BYTES = 16 * 1024L
         private const val KEEP_DIAG_LOG_BYTES = 8 * 1024
         private val diagLock = Any()
+        private val diagDateFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
     }
 
     @Volatile
@@ -67,7 +68,7 @@ class EmbeddedXposedInterface(
             val proc = diagProcessName.ifBlank { "?" }
             val resolvedTag = tag ?: getFrameworkName()
             synchronized(diagLock) {
-                val ts = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+                val ts = diagDateFormat.format(Date())
                 val line = "$ts $level ${android.os.Process.myPid()}/$proc $resolvedTag: $cleanMsg\n"
                 if (file.isFile && file.length() > MAX_DIAG_LOG_BYTES) {
                     val bytes = file.readBytes()
@@ -81,9 +82,24 @@ class EmbeddedXposedInterface(
                     } else {
                         ByteArray(0)
                     }
-                    FileOutputStream(file, false).use { out ->
-                        out.write(trimmed)
-                        out.write(line.toByteArray(Charsets.UTF_8))
+                    @Suppress("DEPRECATION")
+                    val tid = Thread.currentThread().id
+                    val tmp = File(file.parentFile, "${file.name}.${android.os.Process.myPid()}.$tid.tmp")
+                    try {
+                        FileOutputStream(tmp, false).use { out ->
+                            out.write(trimmed)
+                            out.write(line.toByteArray(Charsets.UTF_8))
+                        }
+                        if (!tmp.renameTo(file)) {
+                            FileOutputStream(file, false).use { out ->
+                                out.write(trimmed)
+                                out.write(line.toByteArray(Charsets.UTF_8))
+                            }
+                        }
+                    } finally {
+                        if (tmp.exists()) {
+                            tmp.delete()
+                        }
                     }
                 } else {
                     FileOutputStream(file, true).use { out ->

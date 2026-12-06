@@ -55,7 +55,9 @@ SONAME="$SONAME" perl -pi -e 's/\@DEBUG\@/false/g; s/\@SONAME\@/$ENV{SONAME}/g; 
 echo "[4/7] 复制 native .so"
 mkdir -p "$work/lib/arm64-v8a" "$work/lib/armeabi-v7a"
 cp "$SO_ARM64" "$work/lib/arm64-v8a/lib$SONAME.so"
-[ -f "$SO_ARM" ] && cp "$SO_ARM" "$work/lib/armeabi-v7a/lib$SONAME.so"
+if [ -f "$SO_ARM" ]; then
+  cp "$SO_ARM" "$work/lib/armeabi-v7a/lib$SONAME.so"
+fi
 
 echo "[5/7] 复制 payload APK"
 mkdir -p "$work/payload"
