@@ -9,6 +9,7 @@ import io.github.ezta23x.impadultra.core.afterApplicationAttach
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookAllToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
+import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
@@ -25,7 +26,7 @@ internal class XhsHooker : AppHooker {
     }
 
     override fun matchesPackage(packageName: String): Boolean =
-        packageName.contains("com.xingin.xhs")
+        matchesPackageFamily(packageName, "com.xingin.xhs")
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
         classLoader.hasAnyClass(
@@ -103,15 +104,22 @@ internal class XhsHooker : AppHooker {
                 }.map { it.self }.filter(isHookable)
             }.getOrDefault(emptyList())
 
-            module.hookAllToReturn(deviceTypeMethods, PAD_DEVICE_TYPE, protective = true)
-            module.hookAllToReturn(savedDeviceTypeMethods, PAD_DEVICE_TYPE, protective = true)
-            module.hookAllToReturn(predictPadMethods, true, protective = true)
+            runCatching { module.hookAllToReturn(deviceTypeMethods, PAD_DEVICE_TYPE, protective = true) }
+                .onFailure { module.log(Log.WARN, TAG, "XHS getDeviceType hook failed: ${it.message}") }
+            runCatching { module.hookAllToReturn(savedDeviceTypeMethods, PAD_DEVICE_TYPE, protective = true) }
+                .onFailure { module.log(Log.WARN, TAG, "XHS getSavedDeviceType hook failed: ${it.message}") }
+            runCatching { module.hookAllToReturn(predictPadMethods, true, protective = true) }
+                .onFailure { module.log(Log.WARN, TAG, "XHS predictPad hook failed: ${it.message}") }
             updateCloudMethods.forEach { method ->
-                module.hook(method)
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept { chain ->
-                        chain.proceed(arrayOf<Any>(PAD_DEVICE_TYPE))
-                    }
+                runCatching {
+                    module.hook(method)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept { chain ->
+                            chain.proceed(arrayOf<Any>(PAD_DEVICE_TYPE))
+                        }
+                }.onFailure {
+                    module.log(Log.WARN, TAG, "XHS updateCloudDeviceType hook failed ($method): ${it.message}")
+                }
             }
 
             module.log(

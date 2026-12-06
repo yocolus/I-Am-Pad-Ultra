@@ -18,7 +18,7 @@ use crate::{loge, logi, logw};
 use jni::sys::{JNI_FALSE, JNIEnv as RawJNIEnv, jclass, jfieldID, jmethodID, jobject};
 use libc::c_int;
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -66,8 +66,10 @@ static G_SET_DEX_FILE_TRUSTED_METHOD: AtomicUsize = AtomicUsize::new(0);
 static G_RUNTIME_INSTANCE: AtomicUsize = AtomicUsize::new(0); // Runtime::instance_ (void**)
 static G_SET_RUNTIME_DEBUG_STATE: AtomicUsize = AtomicUsize::new(0); // SetRuntimeDebugState
 static G_SET_JAVA_DEBUGGABLE: AtomicUsize = AtomicUsize::new(0); // SetJavaDebuggable
+static G_IS_JAVA_DEBUGGABLE: AtomicUsize = AtomicUsize::new(0); // IsJavaDebuggable
 static G_QUICK_TO_INTERP_BRIDGE: AtomicUsize = AtomicUsize::new(0); // art_quick_to_interpreter_bridge
 static G_DEOPT_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
+static G_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 // Hook record table
 struct HookRecord {
@@ -84,19 +86,14 @@ struct ScopedArtSuspend {
 }
 
 impl ScopedArtSuspend {
-    unsafe fn new(reason: &str) -> Self {
+    unsafe fn new(reason: &'static CStr) -> Self {
         let mut s = Self {
             storage: [0u8; 256],
         };
         let ctor_fn = G_SUSPEND_CTOR.load(Ordering::Acquire);
         if ctor_fn != 0 {
-            let reason_c = std::ffi::CString::new(reason).unwrap_or_default();
             let ctor: unsafe extern "C" fn(*mut u8, *const u8, bool) = std::mem::transmute(ctor_fn);
-            ctor(
-                s.storage.as_mut_ptr(),
-                reason_c.as_ptr() as *const u8,
-                false,
-            );
+            ctor(s.storage.as_mut_ptr(), reason.as_ptr() as *const u8, false);
         }
         s
     }
@@ -474,6 +471,10 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
     if G_INITIALIZED.load(Ordering::Acquire) {
         return true;
     }
+    let _init_guard = G_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if G_INITIALIZED.load(Ordering::Acquire) {
+        return true;
+    }
 
     // 1. Locate libart.so
     let art = match elf::find_art_library() {
@@ -544,11 +545,12 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
     }
 
     // 6. Resolve required symbols (ScopedSuspendAll ctor/dtor)
-    let resolve = |sym: &str, prefix: bool| -> usize {
-        elf::resolve_art_symbol(art.base, &art.path, sym, prefix)
-    };
     let mut debugdata: Option<Option<Vec<u8>>> = None;
-    let mut resolve_debugdata = |sym: &str, prefix: bool| -> usize {
+    let mut resolve = |sym: &str, prefix: bool| -> usize {
+        let addr = elf::resolve_art_symbol(art.base, &art.path, sym, prefix);
+        if addr != 0 {
+            return addr;
+        }
         let Some(buf) = debugdata
             .get_or_insert_with(|| elf::load_debugdata(&art.path))
             .as_deref()
@@ -558,9 +560,12 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
         let Some(mini) = elf::ElfFile::from_slice(buf) else {
             return 0;
         };
-        mini.find_symbol_with_prefix(sym, prefix)
-            .map(|off| art.base + off)
-            .unwrap_or(0)
+        if let Some(off) = mini.find_symbol_with_prefix(sym, prefix) {
+            logi!("Zygisk: {sym} resolved from .gnu_debugdata");
+            art.base + off
+        } else {
+            0
+        }
     };
     let suspend_ctor = {
         let v = resolve("_ZN3art16ScopedSuspendAllC2EPKcb", false);
@@ -582,29 +587,23 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
     // SetNotIntrinsic (optional)
     let set_not_intrinsic = resolve("_ZN3art9ArtMethod15SetNotIntrinsicEv", false);
 
-    // DexFile_setTrusted symbol (optional, JNI fallback available)
-    let mut set_trusted = resolve(
+    // 7. Access flag masks & hidden-api trust check by API level
+    let api = layout::android_api_level();
+
+    // DexFile_setTrusted symbol (required on API 28+, optional on API 27)
+    let set_trusted = resolve(
         "_ZN3artL18DexFile_setTrustedEP7_JNIEnvP7_jclassP8_jobject",
         true,
     );
-    if set_trusted == 0 {
-        set_trusted = resolve_debugdata(
-            "_ZN3artL18DexFile_setTrustedEP7_JNIEnvP7_jclassP8_jobject",
-            true,
-        );
-        if set_trusted != 0 {
-            logi!("Zygisk: DexFile_setTrusted resolved from .gnu_debugdata");
-        }
-    }
-    let set_trusted_method = if set_trusted == 0 {
+    let set_trusted_method = if set_trusted == 0 && api >= 28 {
         unsafe { resolve_dex_file_set_trusted_method(env) as usize }
     } else {
         0
     };
 
-    if suspend_ctor == 0 || suspend_dtor == 0 || (set_trusted == 0 && set_trusted_method == 0) {
+    if suspend_ctor == 0 || suspend_dtor == 0 || (api >= 28 && set_trusted == 0 && set_trusted_method == 0) {
         loge!(
-            "Zygisk: required ART entry missing: ctor={:#x} dtor={:#x} trusted_sym={:#x} trusted_mid={:#x}",
+            "Zygisk: required ART entry missing: api={api} ctor={:#x} dtor={:#x} trusted_sym={:#x} trusted_mid={:#x}",
             suspend_ctor,
             suspend_dtor,
             set_trusted,
@@ -613,8 +612,6 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
         return false;
     }
 
-    // 7. Access flag masks by API level
-    let api = layout::android_api_level();
     let acc_precompiled: u32 = if api < 30 {
         0
     } else if api >= 31 {
@@ -661,6 +658,7 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
         false,
     );
     let set_java_debuggable = resolve("_ZN3art7Runtime17SetJavaDebuggableEb", false);
+    let is_java_debuggable = resolve("_ZNK3art7Runtime16IsJavaDebuggableEv", false);
     if runtime_instance != 0 {
         G_RUNTIME_INSTANCE.store(runtime_instance, Ordering::Release);
     }
@@ -670,24 +668,24 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
     if set_java_debuggable != 0 {
         G_SET_JAVA_DEBUGGABLE.store(set_java_debuggable, Ordering::Release);
     }
+    if is_java_debuggable != 0 {
+        G_IS_JAVA_DEBUGGABLE.store(is_java_debuggable, Ordering::Release);
+    }
     if runtime_instance == 0 || (set_runtime_debug_state == 0 && set_java_debuggable == 0) {
         logw!("Zygisk: Runtime::instance_ or SetRuntimeDebugState unavailable");
     }
 
-    let mut quick_to_interp = resolve("art_quick_to_interpreter_bridge", false);
-    if quick_to_interp == 0 {
-        quick_to_interp = resolve_debugdata("art_quick_to_interpreter_bridge", false);
-        if quick_to_interp != 0 {
-            logi!("Zygisk: art_quick_to_interpreter_bridge resolved from .gnu_debugdata");
-        }
-    }
+    let quick_to_interp = resolve("art_quick_to_interpreter_bridge", false);
     if quick_to_interp != 0 {
         G_QUICK_TO_INTERP_BRIDGE.store(quick_to_interp, Ordering::Release);
     } else {
         logw!("Zygisk: art_quick_to_interpreter_bridge unavailable; caller deoptimization disabled");
     }
 
-    *G_HOOK_RECORDS.lock().unwrap() = Some(HashMap::new());
+    G_HOOK_RECORDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new);
     G_POOL_STORAGE.get_or_init(|| pool);
     G_INITIALIZED.store(true, Ordering::Release);
 
@@ -740,7 +738,7 @@ pub fn hook_method(
         return -1;
     }
 
-    let suspend = unsafe { ScopedArtSuspend::new("ArtHooker Hooking") };
+    let suspend = unsafe { ScopedArtSuspend::new(c"ArtHooker Hooking") };
     if !suspend.active() {
         loge!("Zygisk: ART mutation suspend guard unavailable");
         return -2;
@@ -781,6 +779,16 @@ pub fn hook_method(
             return -6;
         }
 
+        // Reserve and populate trampoline before mutating target/bridge/backup ArtMethod state.
+        let pool = match G_POOL_STORAGE.get() {
+            Some(p) => p,
+            None => return -7,
+        };
+        let trampoline = pool.allocate(bridge_art, ep_off);
+        if trampoline.is_null() {
+            return -8;
+        }
+
         // Pristine copy of original access_flags
         let original_access_flags = ((target_art + af_off) as *const u32).read_volatile();
 
@@ -807,15 +815,6 @@ pub fn hook_method(
             baf.write_volatile((baf.read_volatile() | ACC_PRIVATE) & !(ACC_PUBLIC | ACC_PROTECTED));
         }
 
-        // Allocate and write trampoline
-        let pool = match G_POOL_STORAGE.get() {
-            Some(p) => p,
-            None => return -7,
-        };
-        let trampoline = pool.allocate(bridge_art, ep_off);
-        if trampoline.is_null() {
-            return -8;
-        }
         let ep_ptr = (target_art + ep_off) as *mut *const u8;
         ep_ptr.write_volatile(trampoline);
 
@@ -871,7 +870,7 @@ pub fn unhook_method(_env: *mut RawJNIEnv, target_art: usize, backup_art: usize)
         }
     };
 
-    let suspend = unsafe { ScopedArtSuspend::new("ArtHooker Unhooking") };
+    let suspend = unsafe { ScopedArtSuspend::new(c"ArtHooker Unhooking") };
     if !suspend.active() {
         return -3;
     }
@@ -920,7 +919,7 @@ pub fn deoptimize_method(_env: *mut RawJNIEnv, target_art: usize) -> bool {
     let fast_interp = G_ACC_FAST_INTERPRETER.load(Ordering::Relaxed) as u32;
     let nterp_fast_path = G_ACC_NTERP_FAST_PATH.load(Ordering::Relaxed) as u32;
 
-    let suspend = unsafe { ScopedArtSuspend::new("ArtHooker Deoptimizing") };
+    let suspend = unsafe { ScopedArtSuspend::new(c"ArtHooker Deoptimizing") };
     if !suspend.active() {
         log_deopt_failure_once("suspend_inactive", target_art);
         return false;
@@ -967,33 +966,14 @@ static G_DEBUG_STATE_OFFSET: AtomicUsize = AtomicUsize::new(usize::MAX);
 static G_DEBUG_STATE_WIDTH: AtomicUsize = AtomicUsize::new(0);
 static G_TRUST_DEBUG_LOCK: Mutex<()> = Mutex::new(());
 
-fn probe_debug_state_layout(s_zero: &[u8], s_ones: &[u8]) -> Option<(usize, usize)> {
-    let len = s_zero.len().min(s_ones.len());
-    let mut first = None;
-    let mut last = 0usize;
-    for i in 1..len {
-        if s_ones[i] == 0x00 {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = i;
-        }
-    }
-    let first = first?;
-    if !s_ones[first..=last].iter().all(|&b| b == 0x00) {
-        return None;
-    }
-    let width = last - first + 1;
-    let valid_shape = match width {
-        1 => s_zero[first] == 1,
-        4 => {
-            first % 4 == 0
-                && s_zero[first] == 1
-                && s_zero[first + 1..first + 4] == [0, 0, 0]
-        }
-        _ => false,
-    };
-    valid_shape.then_some((first, width))
+enum TrustDebugGuard {
+    None,
+    DirectWrite {
+        offset: usize,
+        width: usize,
+        prev: u32,
+    },
+    SetJavaDebuggable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1133,22 +1113,20 @@ unsafe fn resolve_debug_state_layout() -> (usize, usize) {
             }
         };
         #[cfg(not(target_arch = "aarch64"))]
-        let decoded: Option<DebugStateDecode> = None;
+        let decoded: Option<DebugStateDecode> = {
+            let _ = set_dbg;
+            None
+        };
 
         match decoded {
             Some(DebugStateDecode::Found(off, width)) => (off, width),
             Some(DebugStateDecode::Complex) => {
-                logw!("Zygisk: SetRuntimeDebugState is non-leaf; skipping fake-Runtime probe");
+                logw!("Zygisk: SetRuntimeDebugState is non-leaf; skipping debug_state_ layout");
                 (0, 0)
             }
             None => {
-                // XOM / non-aarch64 fallback: probe scratch buffers to detect field offset and width.
-                let mut s_zero = [0u8; 4096];
-                let mut s_ones = [0xFFu8; 4096];
-                let f: unsafe extern "C" fn(*mut u8, libc::c_int) = std::mem::transmute(set_dbg);
-                f(s_zero.as_mut_ptr(), 1);
-                f(s_ones.as_mut_ptr(), 0);
-                probe_debug_state_layout(&s_zero, &s_ones).unwrap_or((0, 0))
+                logw!("Zygisk: SetRuntimeDebugState static decode unavailable; skipping unsafe fake-Runtime probe");
+                (0, 0)
             }
         }
     } else {
@@ -1162,62 +1140,75 @@ unsafe fn resolve_debug_state_layout() -> (usize, usize) {
     (new_offset, new_width)
 }
 
-unsafe fn enter_trust_debug_state() -> Option<u32> {
+unsafe fn enter_trust_debug_state() -> TrustDebugGuard {
     let instance_ptr = G_RUNTIME_INSTANCE.load(Ordering::Relaxed);
     if instance_ptr == 0 {
-        return None;
+        return TrustDebugGuard::None;
     }
     let runtime = *(instance_ptr as *const *mut std::ffi::c_void);
     if runtime.is_null() {
-        return None;
+        return TrustDebugGuard::None;
     }
 
     let (offset, width) = resolve_debug_state_layout();
-    let prev_state = if offset != 0 {
+    if offset != 0 {
         let ptr = (runtime as *mut u8).add(offset);
         match width {
             1 => {
                 let prev = ptr.read_volatile();
-                if prev > 2 {
-                    logw!("Zygisk: unexpected debug_state_ value {prev} at offset {offset}; skipping direct write");
-                    None
-                } else {
+                if prev <= 2 {
                     if prev < 2 {
                         ptr.write_volatile(2u8);
                     }
-                    Some(prev as u32)
+                    return TrustDebugGuard::DirectWrite {
+                        offset,
+                        width,
+                        prev: prev as u32,
+                    };
                 }
+                logw!(
+                    "Zygisk: unexpected debug_state_ value {prev} at offset {offset}; skipping direct write"
+                );
             }
             4 => {
                 let ptr32 = ptr as *mut u32;
                 let prev = ptr32.read_volatile();
-                if prev > 2 {
-                    logw!("Zygisk: unexpected debug_state_ value {prev} at offset {offset}; skipping direct write");
-                    None
-                } else {
+                if prev <= 2 {
                     if prev < 2 {
                         ptr32.write_volatile(2u32);
                     }
-                    Some(prev)
+                    return TrustDebugGuard::DirectWrite {
+                        offset,
+                        width,
+                        prev,
+                    };
                 }
+                logw!(
+                    "Zygisk: unexpected debug_state_ value {prev} at offset {offset}; skipping direct write"
+                );
             }
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    if prev_state.is_none() || prev_state == Some(0) {
-        let set_dbgbl = G_SET_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
-        if set_dbgbl != 0 {
-            let f: unsafe extern "C" fn(*mut std::ffi::c_void, bool) = std::mem::transmute(set_dbgbl);
-            f(runtime, true);
+            _ => {}
         }
     }
-    prev_state
+
+    let is_dbgbl = G_IS_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
+    if is_dbgbl != 0 {
+        let f: unsafe extern "C" fn(*const std::ffi::c_void) -> bool = std::mem::transmute(is_dbgbl);
+        if f(runtime) {
+            return TrustDebugGuard::None;
+        }
+    }
+
+    let set_dbgbl = G_SET_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
+    if set_dbgbl != 0 {
+        let f: unsafe extern "C" fn(*mut std::ffi::c_void, bool) = std::mem::transmute(set_dbgbl);
+        f(runtime, true);
+        return TrustDebugGuard::SetJavaDebuggable;
+    }
+    TrustDebugGuard::None
 }
 
-unsafe fn exit_trust_debug_state(prev_state: Option<u32>) {
+unsafe fn exit_trust_debug_state(guard: TrustDebugGuard) {
     let instance_ptr = G_RUNTIME_INSTANCE.load(Ordering::Relaxed);
     if instance_ptr == 0 {
         return;
@@ -1227,31 +1218,39 @@ unsafe fn exit_trust_debug_state(prev_state: Option<u32>) {
         return;
     }
 
-    if let Some(prev) = prev_state {
-        let (offset, width) = resolve_debug_state_layout();
-        if offset != 0 {
-            let ptr = (runtime as *mut u8).add(offset);
-            match width {
-                1 => ptr.write_volatile(prev as u8),
-                4 => (ptr as *mut u32).write_volatile(prev),
-                _ => {}
+    match guard {
+        TrustDebugGuard::DirectWrite { offset, width, prev } => {
+            if prev < 2 {
+                let ptr = (runtime as *mut u8).add(offset);
+                match width {
+                    1 => ptr.write_volatile(prev as u8),
+                    4 => (ptr as *mut u32).write_volatile(prev),
+                    _ => {}
+                }
             }
         }
-    }
-
-    if prev_state.is_none() || prev_state == Some(0) {
-        let set_dbgbl = G_SET_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
-        if set_dbgbl != 0 {
-            let f: unsafe extern "C" fn(*mut std::ffi::c_void, bool) = std::mem::transmute(set_dbgbl);
-            f(runtime, false);
+        TrustDebugGuard::SetJavaDebuggable => {
+            let set_dbgbl = G_SET_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
+            if set_dbgbl != 0 {
+                let f: unsafe extern "C" fn(*mut std::ffi::c_void, bool) =
+                    std::mem::transmute(set_dbgbl);
+                f(runtime, false);
+            }
         }
+        TrustDebugGuard::None => {}
     }
 }
 
 /// Trust a DexFile via mCookie + DexFile_setTrusted (or JNI fallback).
 /// Wraps the call in enter_trust_debug_state/exit_trust_debug_state for OEM compatibility.
 pub fn trust_dex_file(env: *mut RawJNIEnv, dex_file: jobject) -> bool {
-    if !is_initialized() || env.is_null() || dex_file.is_null() || !has_dex_file_trust_backend() {
+    if !is_initialized() || env.is_null() || dex_file.is_null() {
+        return false;
+    }
+    if layout::android_api_level() < 28 {
+        return true;
+    }
+    if !has_dex_file_trust_backend() {
         return false;
     }
     unsafe {
@@ -1313,8 +1312,13 @@ pub fn trust_dex_file(env: *mut RawJNIEnv, dex_file: jobject) -> bool {
 
 /// Iterate BaseDexClassLoader.pathList.dexElements[].dexFile and trust each one.
 pub fn trust_class_loader(env: *mut RawJNIEnv, class_loader: jobject) -> bool {
-    if !is_initialized() || env.is_null() || class_loader.is_null() || !has_dex_file_trust_backend()
-    {
+    if !is_initialized() || env.is_null() || class_loader.is_null() {
+        return false;
+    }
+    if layout::android_api_level() < 28 {
+        return true;
+    }
+    if !has_dex_file_trust_backend() {
         return false;
     }
     unsafe {
@@ -1438,7 +1442,7 @@ pub fn allocate_instance(env: *mut RawJNIEnv, cls: jclass) -> jobject {
 mod tests {
     use super::{
         DebugStateDecode, decode_arm64_debug_state_setter, nterp_fast_path_mask_for_api,
-        probe_debug_state_layout, validate_entry_point_candidate,
+        validate_entry_point_candidate,
     };
     use libc::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -1449,31 +1453,6 @@ mod tests {
         assert_eq!(nterp_fast_path_mask_for_api(30), 0);
         assert_eq!(nterp_fast_path_mask_for_api(31), 0x0030_0000);
         assert_eq!(nterp_fast_path_mask_for_api(36), 0x0030_0000);
-    }
-
-    #[test]
-    fn probes_one_byte_debug_state_without_adjacent_corruption() {
-        let mut s_zero = [0u8; 64];
-        let mut s_ones = [0xFFu8; 64];
-        s_zero[17] = 1;
-        s_ones[17] = 0x00;
-        assert_eq!(probe_debug_state_layout(&s_zero, &s_ones), Some((17, 1)));
-    }
-
-    #[test]
-    fn probes_four_byte_aligned_debug_state() {
-        let mut s_zero = [0u8; 64];
-        let mut s_ones = [0xFFu8; 64];
-        s_zero[16..20].copy_from_slice(&1u32.to_le_bytes());
-        s_ones[16..20].copy_from_slice(&0u32.to_le_bytes());
-        assert_eq!(probe_debug_state_layout(&s_zero, &s_ones), Some((16, 4)));
-    }
-
-    #[test]
-    fn rejects_invalid_or_unmodified_probe_buffers() {
-        let s_zero = [0u8; 64];
-        let s_ones = [0xFFu8; 64];
-        assert_eq!(probe_debug_state_layout(&s_zero, &s_ones), None);
     }
 
     #[test]

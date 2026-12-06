@@ -200,12 +200,10 @@ init_default_scope() {
     matched=$(printf '%s\n' "$pkg_candidates" | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' | sort -u)
     for pkg in $matched; do
       [ "$pkg" = "io.github.ezta23x.impadultra" ] && continue
-      case "$pkg" in
-        *com.tencent.mobileqq*|*com.tencent.tim*|*com.tencent.mm*|*com.tencent.wework*|*com.alibaba.android.rimet*|*com.alibaba.dingtalk.global*|*com.xingin.xhs*|*com.xunmeng.pinduoduo*|*com.airchina.wecompro*|*com.zwfw.YueZhengYi*|*com.cscec.portal*|*cn.powerchina.pact*)
-          printf '%s@%s\n' "$pkg" "$uid" >> "$out_conf"
-          count=$((count + 1))
-          ;;
-      esac
+      if printf '%s\n' "$pkg" | grep -Eq '(^|[._])(com\.tencent\.mobileqq|com\.tencent\.tim|com\.tencent\.mm|com\.tencent\.wework|com\.alibaba\.android\.rimet|com\.alibaba\.dingtalk\.global|com\.xingin\.xhs|com\.xunmeng\.pinduoduo|com\.airchina\.wecompro|com\.zwfw\.YueZhengYi|com\.cscec\.portal|cn\.powerchina\.pact)($|[^A-Za-z])'; then
+        printf '%s@%s\n' "$pkg" "$uid" >> "$out_conf"
+        count=$((count + 1))
+      fi
     done
   done
 

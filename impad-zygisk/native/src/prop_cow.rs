@@ -13,7 +13,7 @@ pub const PROP_LONG_FLAG: u32 = 1 << 16;
 pub struct PropMapEntry {
     pub start: usize,
     pub end: usize,
-    pub offset: usize,
+    pub offset: u64,
     pub is_shared: bool,
     pub path: String,
 }
@@ -45,7 +45,7 @@ pub fn parse_prop_maps_line(line: &[u8]) -> Option<PropMapEntry> {
     if start >= end {
         return None;
     }
-    let offset = usize::from_str_radix(offset_s, 16).ok()?;
+    let offset = u64::from_str_radix(offset_s, 16).ok()?;
     Some(PropMapEntry {
         start,
         end,
@@ -187,13 +187,18 @@ mod android_impl {
                 return CowOverrideResult::Failed;
             }
 
+            let Ok(map_off) = libc::off_t::try_from(vma.offset) else {
+                libc::close(fd);
+                loge!("PropCow: VMA offset overflow for {}", vma.path);
+                return CowOverrideResult::Failed;
+            };
             let mapped = libc::mmap(
                 vma.start as *mut c_void,
                 vma_len,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_PRIVATE | libc::MAP_FIXED,
                 fd,
-                vma.offset as libc::off_t,
+                map_off,
             );
             let mmap_err = std::io::Error::last_os_error();
             libc::close(fd);

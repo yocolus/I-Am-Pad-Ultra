@@ -8,6 +8,7 @@ import io.github.ezta23x.impadultra.core.DexMethodCache
 import io.github.ezta23x.impadultra.core.afterApplicationAttach
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookDexMethodToReturn
+import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Modifier
@@ -21,7 +22,7 @@ internal class PddHooker : AppHooker {
     }
 
     override fun matchesPackage(packageName: String): Boolean =
-        packageName.contains("com.xunmeng.pinduoduo")
+        matchesPackageFamily(packageName, "com.xunmeng.pinduoduo")
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
         classLoader.hasAnyClass(

@@ -32,10 +32,10 @@ jobs:
           sh -n impad-zygisk/template/customize.sh impad-zygisk/template/verify.sh impad-zygisk/template/uninstall.sh
           bash -n impad-zygisk/build-module.sh
 
-      - name: set up JDK 17
+      - name: set up JDK 21
         uses: actions/setup-java@v6
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
           cache: gradle
 
@@ -74,9 +74,14 @@ jobs:
             test -n "$SIGNED"
             cp "$SIGNED" "dist-release/impad.ultra-release.apk"
           else
-            DEBUG_APK=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1)
-            test -n "$DEBUG_APK"
-            cp "$DEBUG_APK" "dist-release/impad.ultra-release.apk"
+            REL_UNSIGNED=$(ls app/build/outputs/apk/release/*unsigned*.apk 2>/dev/null | head -1 || true)
+            if [ -n "$REL_UNSIGNED" ]; then
+              cp "$REL_UNSIGNED" "dist-release/impad.ultra-release.apk"
+            else
+              DEBUG_APK=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1)
+              test -n "$DEBUG_APK"
+              cp "$DEBUG_APK" "dist-release/impad.ultra-release.apk"
+            fi
           fi
 
       - name: Upload release artifact
@@ -137,12 +142,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
       - name: Set up Rust (stable, Android targets)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -155,8 +154,8 @@ jobs:
 
       - name: Install Android NDK
         run: |
-          NDK_VERSION=30.0.14904198
-          MIN_SDK=28
+          NDK_VERSION=27.2.12479018
+          MIN_SDK=27
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" >/dev/null 2>&1 || true
           NDK_BIN="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -165,8 +164,8 @@ jobs:
 
       - name: Build native (both ABIs)
         run: |
-          NDK_VERSION=30.0.14904198
-          MIN_SDK=28
+          NDK_VERSION=27.2.12479018
+          MIN_SDK=27
           NDK_BIN="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
           cat > impad-zygisk/native/.cargo/config.toml <<EOF
           [target.aarch64-linux-android]
@@ -285,11 +284,15 @@ jobs:
           if [ -z "$NOTES" ]; then
             NOTES="Release ${VERSION_NAME} (synced from https://github.com/${MAIN_REPO}/releases/tag/${TAG})"
           fi
-          gh release delete "$SHOP_TAG" --repo "$SHOP_REPO" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$SHOP_TAG" "$APK_PATH" "$OUT_ZIP" \
-            --repo "$SHOP_REPO" \
-            --title "$VERSION_NAME" \
-            --notes "$NOTES"
+          if gh release view "$SHOP_TAG" --repo "$SHOP_REPO" >/dev/null 2>&1; then
+            gh release upload "$SHOP_TAG" "$APK_PATH" "$OUT_ZIP" --repo "$SHOP_REPO" --clobber
+            gh release edit "$SHOP_TAG" --repo "$SHOP_REPO" --title "$VERSION_NAME" --notes "$NOTES"
+          else
+            gh release create "$SHOP_TAG" "$APK_PATH" "$OUT_ZIP" \
+              --repo "$SHOP_REPO" \
+              --title "$VERSION_NAME" \
+              --notes "$NOTES"
+          fi
 
       - name: Publish Zygisk updateJson
         if: needs.build.outputs.has_secrets == 'true' && startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')

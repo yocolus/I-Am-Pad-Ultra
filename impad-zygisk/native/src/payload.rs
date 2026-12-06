@@ -290,6 +290,10 @@ pub unsafe fn dlopen_module_library(
                     copy_ok = false;
                     break;
                 }
+                if w == 0 {
+                    copy_ok = false;
+                    break;
+                }
                 written += w as usize;
             }
             remaining -= n as usize;

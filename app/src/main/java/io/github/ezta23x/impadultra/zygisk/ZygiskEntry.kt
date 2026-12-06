@@ -189,7 +189,12 @@ object ZygiskEntry {
     ) {
         if (ai == null || hostLoader == null || ai.packageName != targetRoot) return
         if (!activatedPackages.add(targetRoot)) return
-        ModuleActivator.start(embedded, ai, hostLoader, processName, diagLogEnabled)
+        try {
+            ModuleActivator.start(embedded, ai, hostLoader, processName, diagLogEnabled)
+        } catch (t: Throwable) {
+            activatedPackages.remove(targetRoot)
+            Log.e(TAG, "activateOnce failed for $targetRoot", t)
+        }
     }
 
     private fun installFinalClassLoaderHook(

@@ -2,6 +2,7 @@
 
 package io.github.ezta23x.impadultra.zygisk
 
+import android.os.Build
 import android.util.Log
 import androidx.annotation.Keep
 import com.android.dx.DexMaker
@@ -348,19 +349,31 @@ class ArtHookBridge : IHookBridge {
         val dexBytes = dm.generate()
         val parentLoader = ArtHookBridge::class.java.classLoader
             ?: ClassLoader.getSystemClassLoader()
-        val dexCtor = DexFile::class.java.declaredConstructors
+        val dexCtor3 = DexFile::class.java.declaredConstructors
             .firstOrNull { ctor ->
                 ctor.parameterCount == 3 &&
                     ctor.parameterTypes[0] == Array<ByteBuffer>::class.java
             }
-            ?: error("DexFile(ByteBuffer[], ClassLoader, Element[]) constructor not found")
-        dexCtor.isAccessible = true
-        val dexFile = dexCtor.newInstance(
-            arrayOf(ByteBuffer.wrap(dexBytes)),
-            parentLoader,
-            null,
-        ) as DexFile
-        check(nativeTrustDexFile(dexFile)) { "failed to trust generated hook dex" }
+        val dexFile = if (dexCtor3 != null) {
+            dexCtor3.isAccessible = true
+            dexCtor3.newInstance(
+                arrayOf(ByteBuffer.wrap(dexBytes)),
+                parentLoader,
+                null,
+            ) as DexFile
+        } else {
+            val dexCtor1 = DexFile::class.java.declaredConstructors
+                .firstOrNull { ctor ->
+                    ctor.parameterCount == 1 &&
+                        ctor.parameterTypes[0] == Array<ByteBuffer>::class.java
+                }
+                ?: error("DexFile(ByteBuffer[], ...) constructor not found")
+            dexCtor1.isAccessible = true
+            dexCtor1.newInstance(arrayOf(ByteBuffer.wrap(dexBytes)) as Any) as DexFile
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            check(nativeTrustDexFile(dexFile)) { "failed to trust generated hook dex" }
+        }
         @Suppress("DEPRECATION")
         val genClass = dexFile.loadClass(fqn, parentLoader)
 

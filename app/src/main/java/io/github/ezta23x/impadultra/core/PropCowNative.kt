@@ -1,5 +1,6 @@
 package io.github.ezta23x.impadultra.core
 
+import android.util.Log
 import androidx.annotation.Keep
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -66,7 +67,11 @@ internal object PropCowNative {
         if (libraryLoaded.get()) return true
         synchronized(loadLock) {
             if (libraryLoaded.get()) return true
-            val ok = runCatching { System.loadLibrary(LIB_NAME) }.isSuccess
+            val result = runCatching { System.loadLibrary(LIB_NAME) }
+            result.onFailure {
+                Log.w("ImPadCow", "Failed to load lib$LIB_NAME: ${it.message}")
+            }
+            val ok = result.isSuccess
             if (ok) {
                 libraryLoaded.set(true)
             }

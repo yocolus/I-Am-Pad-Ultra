@@ -26,7 +26,21 @@ VERSION_NAME="${VERSION_NAME:-${DEFAULT_VER:-1.5.5}}"
 SO_ARM64="$ZDIR/native/target/aarch64-linux-android/release/libimpad_zygisk.so"
 SO_ARM="$ZDIR/native/target/armv7-linux-androideabi/release/libimpad_zygisk.so"
 
-PAYLOAD_APK="${1:-$ROOT/app/build/outputs/apk/debug/app-debug.apk}"
+if [ -n "${1:-}" ]; then
+  PAYLOAD_APK="$1"
+else
+  REL_APK=$(ls "$ROOT"/app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1 || true)
+  if [ -n "$REL_APK" ]; then
+    PAYLOAD_APK="$REL_APK"
+  else
+    PAYLOAD_APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+  fi
+fi
+
+SUPPORTED_ABIS="arm64"
+if [ -f "$SO_ARM" ]; then
+  SUPPORTED_ABIS="arm arm64"
+fi
 
 sha256_hex() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -49,7 +63,7 @@ MODULE_ID="$MODULE_ID" MODULE_NAME="$MODULE_NAME" VERSION_NAME="$VERSION_NAME" V
   "$work/module.prop"
 
 echo "[3/7] 替换脚本占位符 (@DEBUG@/@SONAME@/@SUPPORTED_ABIS@)"
-SONAME="$SONAME" perl -pi -e 's/\@DEBUG\@/false/g; s/\@SONAME\@/$ENV{SONAME}/g; s/\@SUPPORTED_ABIS\@/arm arm64/g;' \
+SONAME="$SONAME" SUPPORTED_ABIS="$SUPPORTED_ABIS" perl -pi -e 's/\@DEBUG\@/false/g; s/\@SONAME\@/$ENV{SONAME}/g; s/\@SUPPORTED_ABIS\@/$ENV{SUPPORTED_ABIS}/g;' \
   "$work/customize.sh"
 
 echo "[4/7] 复制 native .so"

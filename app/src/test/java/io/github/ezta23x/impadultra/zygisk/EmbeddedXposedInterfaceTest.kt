@@ -198,4 +198,94 @@ class EmbeddedXposedInterfaceTest {
         assertTrue(content.contains("entry-79-"))
         assertFalse(content.contains("entry-0-"))
     }
+
+    @Test
+    fun multiHookChaining_runsByPriorityForwardingArgsAndInvokingOriginalOnce() {
+        val bridge = FakeHookBridge()
+        val xposed = EmbeddedXposedInterface(bridge)
+        val method = Target::class.java.getDeclaredMethod("updateCloudDeviceType", String::class.java)
+        val events = mutableListOf<String>()
+
+        xposed.hook(method)
+            .setPriority(10)
+            .intercept { chain ->
+                events.add("low.before(${chain.getArg(0)})")
+                val res = chain.proceed(arrayOf<Any>("${chain.getArg(0)}-low"))
+                events.add("low.after")
+                res
+            }
+
+        xposed.hook(method)
+            .setPriority(100)
+            .intercept { chain ->
+                events.add("high.before(${chain.getArg(0)})")
+                val res = chain.proceed(arrayOf<Any>("${chain.getArg(0)}-high"))
+                events.add("high.after")
+                res
+            }
+
+        val target = Target()
+        val param = TestHookParam(method, target, arrayOf("phone"))
+        bridge.lastCallback!!.beforeHookedMember(param)
+
+        assertNull(param.throwable)
+        assertEquals(1, bridge.originalCallCount)
+        assertEquals("phone-high-low", target.lastUpdatedDeviceType)
+        assertEquals(
+            listOf("high.before(phone)", "low.before(phone-high)", "low.after", "high.after"),
+            events,
+        )
+    }
+
+    @Test
+    fun protectiveHooker_catchingOriginalAndThrowingNew_doesNotDoubleInvokeOriginal() {
+        val bridge = FakeHookBridge()
+        val xposed = EmbeddedXposedInterface(bridge)
+        val method = Target::class.java.getDeclaredMethod("failingOriginal")
+
+        xposed.hook(method)
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                try {
+                    chain.proceed()
+                } catch (orig: Throwable) {
+                    throw IllegalStateException("wrapped: ${orig.message}")
+                }
+            }
+
+        val param = TestHookParam(method, null, emptyArray())
+        bridge.lastCallback!!.beforeHookedMember(param)
+
+        assertEquals(1, bridge.originalCallCount)
+        assertNull(param.result)
+        assertTrue(param.throwable is IllegalArgumentException)
+        assertEquals("host invalid state", param.throwable?.message)
+    }
+
+    @Test
+    fun protectiveHooker_throwingAfterSuccessfulProceed_preservesResultWithoutDoubleInvoke() {
+        val bridge = FakeHookBridge()
+        val xposed = EmbeddedXposedInterface(bridge)
+        val method = Target::class.java.getDeclaredMethod("staticMethod", Int::class.javaPrimitiveType)
+
+        xposed.hook(method)
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                chain.proceed()
+                throw IllegalStateException("post-proceed hook failure")
+            }
+
+        val param = TestHookParam(method, null, arrayOf(9))
+        bridge.lastCallback!!.beforeHookedMember(param)
+
+        assertEquals(1, bridge.originalCallCount)
+        assertNull(param.throwable)
+        assertEquals("orig-9", param.result)
+    }
+
+    @Test(expected = UnsupportedOperationException::class)
+    fun hookClassInitializer_throwsUnsupportedOperation() {
+        val xposed = EmbeddedXposedInterface(FakeHookBridge())
+        xposed.hookClassInitializer(Target::class.java)
+    }
 }

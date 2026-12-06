@@ -9,6 +9,7 @@ import io.github.ezta23x.impadultra.core.afterApplicationAttach
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
+import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
@@ -41,7 +42,7 @@ internal class DingTalkHooker : AppHooker {
         private const val KEY_GLOBAL_SCAN_URL_LEGACY = "m_d5_url0"
 
         internal fun isGlobalPackage(packageName: String): Boolean =
-            packageName.contains(GLOBAL_PACKAGE)
+            matchesPackageFamily(packageName, GLOBAL_PACKAGE)
 
         internal fun rewriteGlobalScanLoginUrl(url: String): String =
             url.replace(CN_LOGIN_HOST, GLOBAL_LOGIN_HOST)
@@ -134,6 +135,7 @@ internal class DingTalkHooker : AppHooker {
                 field.type.isInterface && field.type.isAssignableFrom(receiver.javaClass)
             }
             for (field in fields) {
+                if (Modifier.isStatic(field.modifiers)) continue
                 if (field.type.isPrimitive) continue
                 if (field.type == managerClass || field.type.name == THIRD_PARTY_MANAGER_CLASS) continue
                 val candidate = runCatching {
@@ -152,12 +154,18 @@ internal class DingTalkHooker : AppHooker {
 
         private fun findCompatibleMethod(clazz: Class<*>, targetMethod: Method): Method? {
             runCatching {
-                return clazz.getMethod(targetMethod.name, *targetMethod.parameterTypes)
+                val m = clazz.getMethod(targetMethod.name, *targetMethod.parameterTypes)
+                if (!Modifier.isStatic(m.modifiers) && m.returnType == targetMethod.returnType) {
+                    return m
+                }
             }
             var current: Class<*>? = clazz
             while (current != null && current != Any::class.java) {
                 runCatching {
-                    return current.getDeclaredMethod(targetMethod.name, *targetMethod.parameterTypes)
+                    val m = current.getDeclaredMethod(targetMethod.name, *targetMethod.parameterTypes)
+                    if (!Modifier.isStatic(m.modifiers) && m.returnType == targetMethod.returnType) {
+                        return m
+                    }
                 }
                 current = current.superclass
             }
@@ -184,7 +192,7 @@ internal class DingTalkHooker : AppHooker {
     }
 
     override fun matchesPackage(packageName: String): Boolean =
-        packageName.contains("com.alibaba.android.rimet") ||
+        matchesPackageFamily(packageName, "com.alibaba.android.rimet") ||
             isGlobalPackage(packageName)
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
@@ -198,7 +206,9 @@ internal class DingTalkHooker : AppHooker {
         if (isIgnoredAuxProcess(processName)) {
             return
         }
-        val isGlobal = isGlobalPackage(param.packageName)
+        val checkGlobalScanUrl =
+            isGlobalPackage(param.packageName) ||
+                !matchesPackageFamily(param.packageName, "com.alibaba.android.rimet")
         module.afterApplicationAttach(param.classLoader, TAG) { context ->
             val cache = DexMethodCache(module, context)
             val optionalFinders = linkedMapOf<String, DexKitBridge.() -> DexMethod?>(
@@ -249,7 +259,7 @@ internal class DingTalkHooker : AppHooker {
                     findThirdPartyListenerMethod(methodName = "onAddConfClicked")
                 },
             )
-            if (isGlobal) {
+            if (checkGlobalScanUrl) {
                 optionalFinders[KEY_GLOBAL_SCAN_URL] = {
                     findMethod {
                         matcher {
@@ -292,29 +302,36 @@ internal class DingTalkHooker : AppHooker {
             )
 
             resolved.methods[KEY_FOLDABLE]?.let { method ->
-                module.hookToReturn(method, true, protective = true)
+                runCatching { module.hookToReturn(method, true, protective = true) }
+                    .onFailure { module.log(Log.WARN, TAG, "DingTalk foldable hook failed: ${it.message}") }
             }
             resolved.optionalMethods[KEY_SCAN_FLAG]?.let { method ->
-                module.hookToReturn(method, true, protective = true)
+                runCatching { module.hookToReturn(method, true, protective = true) }
+                    .onFailure { module.log(Log.WARN, TAG, "DingTalk scan flag hook failed: ${it.message}") }
             }
             resolved.optionalMethods[KEY_SCAN_LAUNCHER]?.let { method ->
-                hookScanLoginLauncher(module, method)
+                runCatching { hookScanLoginLauncher(module, method) }
+                    .onFailure { module.log(Log.WARN, TAG, "DingTalk scan launcher hook failed: ${it.message}") }
             }
-            if (isGlobal) {
+            if (checkGlobalScanUrl) {
                 resolved.optionalMethods[KEY_GLOBAL_SCAN_URL]?.let { method ->
-                    hookGlobalScanLoginUrl(module, method)
+                    runCatching { hookGlobalScanLoginUrl(module, method) }
+                        .onFailure { module.log(Log.WARN, TAG, "DingTalk global URL hook failed: ${it.message}") }
                 }
                 resolved.optionalMethods[KEY_GLOBAL_SCAN_URL_LEGACY]?.let { method ->
-                    hookGlobalScanLoginUrl(module, method)
+                    runCatching { hookGlobalScanLoginUrl(module, method) }
+                        .onFailure { module.log(Log.WARN, TAG, "DingTalk legacy global URL hook failed: ${it.message}") }
                 }
             }
 
             val hideOverlayMethod = resolved.optionalMethods[KEY_THIRD_PARTY_HIDE]
             resolved.optionalMethods[KEY_THIRD_PARTY_SCAN]?.let { method ->
-                hookThirdPartyListener(module, method, hideOverlayMethod)
+                runCatching { hookThirdPartyListener(module, method, hideOverlayMethod) }
+                    .onFailure { module.log(Log.WARN, TAG, "DingTalk 3p scan hook failed: ${it.message}") }
             }
             resolved.optionalMethods[KEY_THIRD_PARTY_CONF]?.let { method ->
-                hookThirdPartyListener(module, method, hideOverlayMethod)
+                runCatching { hookThirdPartyListener(module, method, hideOverlayMethod) }
+                    .onFailure { module.log(Log.WARN, TAG, "DingTalk 3p conf hook failed: ${it.message}") }
             }
         }
     }

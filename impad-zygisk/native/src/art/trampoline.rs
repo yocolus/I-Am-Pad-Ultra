@@ -4,7 +4,7 @@
 // Uses a dual-mapped `memfd`: one `PROT_READ|PROT_WRITE` alias for writing the
 // stub bytes and one `PROT_READ|PROT_EXEC` alias for executing them.  This
 // avoids any `mprotect(PROT_EXEC)` call, which is blocked by SELinux on
-// modern Android.  Supports arm64 (20-byte stub) and arm32 (12-byte stub).
+// modern Android.  Supports arm64 (24-byte stub) and arm32 (12-byte stub).
 
 use crate::loge;
 use libc::c_int;
@@ -93,23 +93,24 @@ impl TrampolinePool {
     }
 }
 
-// ── arm64 trampoline (20 bytes, padded to 32) ─────────────────────────────────
-// ldr x0, #12          ; load bridge_art_method (8-byte literal at +12)
+// ── arm64 trampoline (24 bytes, padded to 32) ─────────────────────────────────
+// ldr x0, #16          ; load bridge_art_method (8-byte aligned literal at +16)
 // ldur x16, [x0, #ep]  ; load quick entry point from bridge ArtMethod
 // br x16
-// nop (4 bytes padding)
+// nop (4 bytes alignment padding)
 // .8byte bridge_art_method
 
 #[cfg(target_arch = "aarch64")]
 unsafe fn write_trampoline(dst: *mut u8, bridge_art_method: usize, ep_offset: usize) {
     let ldur_x16 = arm64_ldur_x16_from_x0(ep_offset);
-    let instr: [u32; 3] = [
-        0x5800_0060, // ldr x0, #12
+    let instr: [u32; 4] = [
+        0x5800_0080, // ldr x0, #16
         ldur_x16,    // ldur x16, [x0, #ep_offset]
         0xD61F_0200, // br x16
+        0xD503_201F, // nop (4-byte alignment padding)
     ];
-    (dst as *mut [u32; 3]).write_unaligned(instr);
-    let ptr_off = dst.add(12) as *mut usize;
+    (dst as *mut [u32; 4]).write_unaligned(instr);
+    let ptr_off = dst.add(16) as *mut usize;
     ptr_off.write_unaligned(bridge_art_method);
 }
 

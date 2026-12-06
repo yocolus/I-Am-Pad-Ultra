@@ -88,7 +88,15 @@ fn collect_matching_entries(needle: &str) -> Vec<MapEntry> {
 // SAFETY: All raw pointer/syscall operations are contained in this function.
 unsafe fn remap_segment(start: usize, len: usize, orig_prot: c_int) -> bool {
     if orig_prot == libc::PROT_NONE {
-        return true;
+        let addr = libc::mmap(
+            start as *mut _,
+            len,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+            -1,
+            0,
+        );
+        return addr != libc::MAP_FAILED;
     }
     // Temporarily add PROT_READ so we can copy contents; track whether we changed it
     let read_prot_changed = orig_prot & libc::PROT_READ == 0;

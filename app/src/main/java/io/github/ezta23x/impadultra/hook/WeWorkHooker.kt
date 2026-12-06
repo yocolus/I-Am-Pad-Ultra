@@ -7,6 +7,7 @@ import io.github.ezta23x.impadultra.core.AppHooker
 import io.github.ezta23x.impadultra.core.afterApplicationAttach
 import io.github.ezta23x.impadultra.core.hookAllToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
+import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Modifier
@@ -47,7 +48,7 @@ internal class WeWorkHooker : AppHooker {
     }
 
     override fun matchesPackage(packageName: String): Boolean =
-        packageName.contains("com.tencent.wework")
+        matchesPackageFamily(packageName, "com.tencent.wework")
 
     override fun hook(
         module: XposedModule,

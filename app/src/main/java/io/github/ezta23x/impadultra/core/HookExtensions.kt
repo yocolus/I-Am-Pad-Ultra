@@ -14,6 +14,7 @@ import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 private val IGNORED_AUX_PROCESS_PREFIXES = listOf(
@@ -83,11 +84,59 @@ internal fun XposedModule.afterApplicationAttach(
     tag: String = BuildConfig.APPLICATION_ID,
     action: (Context) -> Unit,
 ) {
-    val invoked = AtomicBoolean(false)
+    val gateLock = Any()
+    var inProgress = false
+    var completed = false
+    val installedHandles = CopyOnWriteArrayList<XposedInterface.HookHandle>()
+
+    fun unhookInstalled() {
+        val snapshot = installedHandles.toList()
+        installedHandles.clear()
+        snapshot.forEach { handle ->
+            runCatching { handle.unhook() }
+        }
+    }
+
+    fun registerHandle(handle: XposedInterface.HookHandle) {
+        val shouldUnhookImmediately = synchronized(gateLock) {
+            if (completed) {
+                true
+            } else {
+                installedHandles.add(handle)
+                false
+            }
+        }
+        if (shouldUnhookImmediately) {
+            runCatching { handle.unhook() }
+        }
+    }
+
     val actionWrapper: (Context) -> Unit = { context ->
-        if (invoked.compareAndSet(false, true)) {
-            runCatching { action(context) }.onFailure {
-                log(Log.ERROR, tag, "Failed to execute afterApplicationAttach hook: ${it.message}")
+        val claimed = synchronized(gateLock) {
+            if (completed || inProgress) {
+                false
+            } else {
+                inProgress = true
+                true
+            }
+        }
+        if (claimed) {
+            var succeeded = false
+            try {
+                action(context)
+                succeeded = true
+            } catch (t: Throwable) {
+                log(Log.ERROR, tag, "Failed to execute afterApplicationAttach hook: ${t.message}")
+            } finally {
+                synchronized(gateLock) {
+                    inProgress = false
+                    if (succeeded) {
+                        completed = true
+                    }
+                }
+                if (succeeded) {
+                    unhookInstalled()
+                }
             }
         }
     }
@@ -101,23 +150,31 @@ internal fun XposedModule.afterApplicationAttach(
     val tinkerApplicationClass = "com.tencent.tinker.loader.app.TinkerApplication".toClassOrNull(hostClassLoader)
     val tinkerMethod = findTinkerAttachMethod(tinkerApplicationClass)
 
+    var tinkerHooked = false
     if (tinkerMethod != null) {
-        hook(tinkerMethod)
-            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-            .intercept { chain ->
-                val result = chain.proceed()
-                val context = (chain.thisObject as? Context)?.takeIf { it.classLoader != null }
-                    ?: (chain.args.firstOrNull() as? Context)
-                context?.let(actionWrapper)
-                result
-            }
-    } else {
+        runCatching {
+            val handle = hook(tinkerMethod)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    val result = chain.proceed()
+                    val context = (chain.thisObject as? Context)?.takeIf { it.classLoader != null }
+                        ?: (chain.args.firstOrNull() as? Context)
+                    context?.let(actionWrapper)
+                    result
+                }
+            registerHandle(handle)
+            tinkerHooked = true
+        }.onFailure {
+            log(Log.WARN, tag, "TinkerApplication attach hook failed: ${it.message}")
+        }
+    }
+    if (!tinkerHooked) {
         runCatching {
             val attachBaseContext = ContextWrapper::class.java.getDeclaredMethod(
                 "attachBaseContext",
                 Context::class.java,
             ).apply { isAccessible = true }
-            hook(attachBaseContext)
+            val handle = hook(attachBaseContext)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
                     val result = chain.proceed()
@@ -126,6 +183,7 @@ internal fun XposedModule.afterApplicationAttach(
                     }
                     result
                 }
+            registerHandle(handle)
         }.onFailure {
             log(Log.WARN, tag, "ContextWrapper.attachBaseContext hook failed: ${it.message}")
         }
@@ -136,12 +194,13 @@ internal fun XposedModule.afterApplicationAttach(
             "callApplicationOnCreate",
             Application::class.java,
         ).apply { isAccessible = true }
-        hook(callApplicationOnCreate)
+        val handle = hook(callApplicationOnCreate)
             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 (chain.args.firstOrNull() as? Application)?.let(actionWrapper)
                 chain.proceed()
             }
+        registerHandle(handle)
     }.onFailure {
         log(Log.WARN, tag, "Instrumentation.callApplicationOnCreate hook failed: ${it.message}")
     }

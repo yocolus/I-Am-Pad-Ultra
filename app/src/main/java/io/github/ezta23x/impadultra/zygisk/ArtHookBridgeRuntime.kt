@@ -237,10 +237,29 @@ internal object ArtHookBridgeRuntime {
         }
 
         val finalThrowable = param.throwable
-        val finalResult = param.result
+        var finalResult = param.result
         param.clearCallbackState()
         finalThrowable?.let { throw it }
+        if (finalResult == null && entry.member is Method) {
+            val retType = entry.member.returnType
+            if (retType.isPrimitive && retType != Void.TYPE) {
+                Log.w(TAG, "Hook returned null for primitive return type ${retType.name} on ${entry.member}; substituting default")
+                finalResult = defaultPrimitiveValue(retType)
+            }
+        }
         return finalResult
+    }
+
+    private fun defaultPrimitiveValue(retType: Class<*>): Any = when (retType) {
+        java.lang.Boolean.TYPE -> java.lang.Boolean.FALSE
+        java.lang.Byte.TYPE -> 0.toByte()
+        java.lang.Short.TYPE -> 0.toShort()
+        Character.TYPE -> '\u0000'
+        java.lang.Integer.TYPE -> 0
+        java.lang.Long.TYPE -> 0L
+        java.lang.Float.TYPE -> 0f
+        java.lang.Double.TYPE -> 0.0
+        else -> 0
     }
 
     fun invokeOriginal(member: Member, thisObj: Any?, args: Array<Any?>): Any? {

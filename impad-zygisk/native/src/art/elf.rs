@@ -20,8 +20,10 @@ mod elf_types {
     pub type Xword = u64;
     pub type Addr = u64;
     pub type Off = u64;
+    pub const ELFCLASS_EXPECTED: u8 = 2; // ELFCLASS64
     pub const SHT_SYMTAB: Word = 2;
     pub const SHT_DYNSYM: Word = 11;
+    #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Ehdr {
         pub e_ident: [u8; 16],
@@ -39,6 +41,7 @@ mod elf_types {
         pub e_shnum: Half,
         pub e_shstrndx: Half,
     }
+    #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Shdr {
         pub sh_name: Word,
@@ -71,8 +74,10 @@ mod elf_types {
     pub type Xword = u32;
     pub type Addr = u32;
     pub type Off = u32;
+    pub const ELFCLASS_EXPECTED: u8 = 1; // ELFCLASS32
     pub const SHT_SYMTAB: Word = 2;
     pub const SHT_DYNSYM: Word = 11;
+    #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Ehdr {
         pub e_ident: [u8; 16],
@@ -90,6 +95,7 @@ mod elf_types {
         pub e_shnum: Half,
         pub e_shstrndx: Half,
     }
+    #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Shdr {
         pub sh_name: Word,
@@ -115,7 +121,7 @@ mod elf_types {
     }
 }
 
-use elf_types::{Ehdr, SHT_DYNSYM, SHT_SYMTAB, Shdr, Sym};
+use elf_types::{ELFCLASS_EXPECTED, Ehdr, SHT_DYNSYM, SHT_SYMTAB, Shdr, Sym};
 
 // ── ElfFile ───────────────────────────────────────────────────────────────────
 
@@ -139,12 +145,15 @@ impl Drop for ElfFile {
 impl ElfFile {
     pub fn open(path: &str) -> Option<Self> {
         let cpath = std::ffi::CString::new(path).ok()?;
-        let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY) };
+        let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
         if fd < 0 {
             return None;
         }
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        unsafe { libc::fstat(fd, &mut st) };
+        if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_size < 0 {
+            unsafe { libc::close(fd) };
+            return None;
+        }
         let size = st.st_size as usize;
         if size < std::mem::size_of::<Ehdr>() {
             unsafe { libc::close(fd) };
@@ -164,11 +173,15 @@ impl ElfFile {
         if base == libc::MAP_FAILED {
             return None;
         }
-        Some(ElfFile {
+        let elf = ElfFile {
             base: base as *const u8,
             size,
             owned: true,
-        })
+        };
+        if !elf.validate_elf_header() {
+            return None;
+        }
+        Some(elf)
     }
 
     /// Create an ElfFile view over a borrowed byte slice (no munmap on drop).
@@ -176,11 +189,12 @@ impl ElfFile {
         if data.len() < std::mem::size_of::<Ehdr>() {
             return None;
         }
-        Some(ElfFile {
+        let elf = ElfFile {
             base: data.as_ptr(),
             size: data.len(),
             owned: false,
-        })
+        };
+        elf.validate_elf_header().then_some(elf)
     }
 
     fn as_bytes(&self) -> &[u8] {
@@ -188,11 +202,19 @@ impl ElfFile {
         unsafe { std::slice::from_raw_parts(self.base, self.size) }
     }
 
-    fn ehdr(&self) -> &Ehdr {
-        unsafe { &*(self.base as *const Ehdr) }
+    fn ehdr(&self) -> Ehdr {
+        unsafe { (self.base as *const Ehdr).read_unaligned() }
     }
 
-    fn shdr(&self, idx: u16) -> Option<&Shdr> {
+    fn validate_elf_header(&self) -> bool {
+        if self.size < std::mem::size_of::<Ehdr>() {
+            return false;
+        }
+        let e = self.ehdr();
+        &e.e_ident[0..4] == b"\x7fELF" && e.e_ident[4] == ELFCLASS_EXPECTED
+    }
+
+    fn shdr(&self, idx: u16) -> Option<Shdr> {
         let e = self.ehdr();
         let entry_size = e.e_shentsize as usize;
         if entry_size < std::mem::size_of::<Shdr>() {
@@ -203,7 +225,7 @@ impl ElfFile {
         if end > self.size {
             return None;
         }
-        Some(unsafe { &*(self.base.add(off) as *const Shdr) })
+        Some(unsafe { (self.base.add(off) as *const Shdr).read_unaligned() })
     }
 
     fn section_bytes(&self, sh: &Shdr) -> Option<&[u8]> {
@@ -225,10 +247,10 @@ impl ElfFile {
         for i in 0..e.e_shnum {
             let sh = self.shdr(i)?;
             let sh_name = self
-                .read_cstr_from_section(strtab, sh.sh_name as usize)
+                .read_cstr_from_section(&strtab, sh.sh_name as usize)
                 .unwrap_or("");
             if sh_name == name {
-                let sec = self.section_bytes(sh)?;
+                let sec = self.section_bytes(&sh)?;
                 return Some((sec.as_ptr(), sec.len()));
             }
         }
@@ -267,10 +289,10 @@ impl ElfFile {
     /// Scan `.dynsym` then `.symtab` for `sym_name` (exact or prefix match).
     pub fn find_symbol_with_prefix(&self, sym_name: &str, prefix: bool) -> Option<usize> {
         let e = self.ehdr();
-        let mut dynsym_sh: Option<&Shdr> = None;
-        let mut symtab_sh: Option<&Shdr> = None;
-        let mut dynsym_str: Option<&Shdr> = None;
-        let mut symtab_str: Option<&Shdr> = None;
+        let mut dynsym_sh: Option<Shdr> = None;
+        let mut symtab_sh: Option<Shdr> = None;
+        let mut dynsym_str: Option<Shdr> = None;
+        let mut symtab_str: Option<Shdr> = None;
         for i in 0..e.e_shnum {
             let sh = self.shdr(i)?;
             match sh.sh_type {
@@ -286,12 +308,12 @@ impl ElfFile {
             }
         }
         if let (Some(ds), Some(dss)) = (dynsym_sh, dynsym_str)
-            && let Some(off) = self.scan_symtab(ds, dss, sym_name, prefix)
+            && let Some(off) = self.scan_symtab(&ds, &dss, sym_name, prefix)
         {
             return Some(off);
         }
         if let (Some(ss), Some(sss)) = (symtab_sh, symtab_str)
-            && let Some(off) = self.scan_symtab(ss, sss, sym_name, prefix)
+            && let Some(off) = self.scan_symtab(&ss, &sss, sym_name, prefix)
         {
             return Some(off);
         }
@@ -363,22 +385,6 @@ pub fn load_debugdata(path: &str) -> Option<Vec<u8>> {
     decompress_xz(compressed)
 }
 
-/// Find a symbol in an ELF file, falling back to .gnu_debugdata if needed.
-/// Returns the symbol value (offset from ELF load base, not file base).
-pub fn find_symbol_in_file(path: &str, sym_name: &str, prefix: bool) -> Option<usize> {
-    let elf = ElfFile::open(path)?;
-    if let Some(off) = elf.find_symbol_with_prefix(sym_name, prefix) {
-        return Some(off);
-    }
-    // Try .gnu_debugdata (XZ-compressed mini ELF)
-    let (cptr, csz) = elf.find_section(".gnu_debugdata")?;
-    let compressed = unsafe { std::slice::from_raw_parts(cptr, csz) };
-    let decompressed = decompress_xz(compressed)?;
-    // Parse the decompressed mini ELF without munmap (borrowed slice)
-    let mini = ElfFile::from_slice(&decompressed)?;
-    mini.find_symbol_with_prefix(sym_name, prefix)
-}
-
 /// Resolve an ART symbol: try dlsym(RTLD_DEFAULT), scan ELF file, then try fallback paths.
 /// prefix=true enables prefix matching.
 /// Returns the runtime address (loaded_base + symbol_value).
@@ -398,15 +404,17 @@ pub fn resolve_art_symbol(art_base: usize, art_path: &str, name: &str, prefix: b
     {
         return art_base + off;
     }
-    // 3. Fallback paths (APEX / system)
+    // 3. Fallback paths (APEX / Android 10 runtime APEX / system)
     #[cfg(target_pointer_width = "64")]
     let fallback: &[&str] = &[
         "/apex/com.android.art/lib64/libart.so",
+        "/apex/com.android.runtime/lib64/libart.so",
         "/system/lib64/libart.so",
     ];
     #[cfg(target_pointer_width = "32")]
     let fallback: &[&str] = &[
         "/apex/com.android.art/lib/libart.so",
+        "/apex/com.android.runtime/lib/libart.so",
         "/system/lib/libart.so",
     ];
     for &path in fallback {

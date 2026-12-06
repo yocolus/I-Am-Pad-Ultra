@@ -510,12 +510,29 @@
       return "分身";
     }
 
+    function matchesPackageFamily(pkg, needle) {
+      if (typeof pkg !== "string" || !pkg || !needle) return false;
+      let offset = 0;
+      while (offset <= pkg.length - needle.length) {
+        const idx = pkg.indexOf(needle, offset);
+        if (idx < 0) return false;
+        const prev = idx > 0 ? pkg[idx - 1] : "";
+        const nextIdx = idx + needle.length;
+        const next = nextIdx < pkg.length ? pkg[nextIdx] : "";
+        const prevOk = !prev || !/[A-Za-z0-9]/.test(prev);
+        const nextOk = !next || !/[A-Za-z]/.test(next);
+        if (prevOk && nextOk) return true;
+        offset = idx + 1;
+      }
+      return false;
+    }
+
     function classifyKnown(pkg) {
       const official = KNOWN_MAP.get(pkg);
       if (official) {
         return { kind: "official", order: official.order, fallbackName: official.name };
       }
-      const fam = CLONE_FAMILIES.find((item) => pkg.includes(item.needle));
+      const fam = CLONE_FAMILIES.find((item) => matchesPackageFamily(pkg, item.needle));
       if (fam) {
         return { kind: "clone", order: fam.order, fallbackName: fam.label + " 分身" };
       }
@@ -526,10 +543,10 @@
       const h = (hint || "").trim().toLowerCase();
       if (h === "qq" || h === "nodexkit") return false;
       if (
-        pkg.includes("com.tencent.mobileqq") ||
-        pkg.includes("com.tencent.tim") ||
-        pkg.includes("com.tencent.wework") ||
-        pkg.includes("com.xingin.xhs")
+        matchesPackageFamily(pkg, "com.tencent.mobileqq") ||
+        matchesPackageFamily(pkg, "com.tencent.tim") ||
+        matchesPackageFamily(pkg, "com.tencent.wework") ||
+        matchesPackageFamily(pkg, "com.xingin.xhs")
       ) {
         return false;
       }
@@ -659,6 +676,7 @@
       return [
         'PS_SNAP=$(/system/bin/ps -A -o UID,NAME 2>/dev/null || /system/bin/toybox ps -A -o UID,NAME 2>/dev/null || true)',
         'RUNNING_KEYS=" "',
+        'set -f',
         'while IFS= read -r ps_line; do',
         '  set -- $ps_line 2>/dev/null || continue',
         '  puid="$1"; pname="$2"',
@@ -671,6 +689,7 @@
         'done <<EOF_PS',
         '$PS_SNAP',
         'EOF_PS',
+        'set +f',
         "for st_target in " + stateTargets.map((s) => "'" + s + "'").join(" ") + "; do",
         '  st_pkg="${st_target%@*}"',
         '  st_spec="${st_target#*@}"',
@@ -974,7 +993,7 @@
         const { pkg, userId } = parsed;
         const inst = installedMap.get(key);
         const installed = previewMode ? (userId === 0 && KNOWN_MAP.has(pkg)) : Boolean(inst);
-        if (!installed && !selectedSet.has(key)) continue;
+        if (!installed && !selectedSet.has(key) && !savedBaselineSet.has(key)) continue;
         const cls = classifyKnown(pkg);
         const displayName =
           (inst ? inst.label : null) ||
@@ -1259,6 +1278,15 @@
       const parsedSet = new Set();
       const canPruneUninstalled = execOk && !previewMode && installedMap.size > 0;
       const staleKeys = [];
+      const autoPruneLines = [];
+      const seenPruneLines = new Set();
+
+      function pushPruneLine(entryLine) {
+        if (entryLine && !seenPruneLines.has(entryLine)) {
+          seenPruneLines.add(entryLine);
+          autoPruneLines.push(entryLine);
+        }
+      }
 
       if (useDefault) {
         let added = false;
@@ -1282,13 +1310,16 @@
                 matchedAny = true;
               }
             }
-            if (!matchedAny) {
+            if (matchedAny) {
+              pushPruneLine(entry.hint ? entry.pkg + "@all=" + entry.hint : entry.pkg + "@all");
+            } else {
               const fallbackKey = makeKey(entry.pkg, 0);
               if (canPruneUninstalled && allUsersEnumerated) {
                 staleKeys.push(fallbackKey);
               } else {
                 parsedSet.add(fallbackKey);
                 if (entry.hint) hints.set(fallbackKey, entry.hint);
+                pushPruneLine(entry.hint ? entry.pkg + "@all=" + entry.hint : entry.pkg + "@all");
               }
             }
           } else {
@@ -1298,6 +1329,9 @@
             } else {
               parsedSet.add(key);
               if (entry.hint) hints.set(key, entry.hint);
+              if (isValidKey(key)) {
+                pushPruneLine(entry.hint ? key + "=" + entry.hint : key);
+              }
             }
           }
         }
@@ -1309,14 +1343,12 @@
         if (parsedDiagLog) {
           persistArgs.push("'" + DIAG_LOG_DIRECTIVE + "'");
         }
-        for (const key of parsedSet) {
-          if (!isValidKey(key)) continue;
-          const h = hints.get(key);
-          persistArgs.push("'" + (h ? key + "=" + h : key) + "'");
+        for (const entryLine of autoPruneLines) {
+          persistArgs.push("'" + entryLine + "'");
         }
         const pruneLines = [
           'PERSIST="/data/adb/impad_ultra_scope.conf"',
-          'TMP_PERSIST="/data/adb/.impad_ultra_scope.conf.tmp"',
+          'TMP_PERSIST="/data/adb/.impad_ultra_scope.conf.tmp.$$"',
           "printf '%s\\n' " + persistArgs.join(" ") + ' > "$TMP_PERSIST" || exit 1',
           'chown 0:0 "$TMP_PERSIST" 2>/dev/null || true',
           'chmod 0644 "$TMP_PERSIST"',
@@ -1324,7 +1356,7 @@
           'mv -f "$TMP_PERSIST" "$PERSIST" || exit 1',
           'for dir in /data/adb/modules/impad_ultra_zygisk /data/adb/modules_update/impad_ultra_zygisk; do',
           '  if [ -d "$dir" ]; then',
-          '    TMP="$dir/.scope.conf.tmp"',
+          '    TMP="$dir/.scope.conf.tmp.$$"',
           '    cp -f "$PERSIST" "$TMP" || exit 1',
           '    chown 0:0 "$TMP" 2>/dev/null || true',
           '    chmod 0644 "$TMP"',
@@ -1427,7 +1459,7 @@
 
         const lines = [
           'PERSIST="/data/adb/impad_ultra_scope.conf"',
-          'TMP_PERSIST="/data/adb/.impad_ultra_scope.conf.tmp"',
+          'TMP_PERSIST="/data/adb/.impad_ultra_scope.conf.tmp.$$"',
           "printf '%s\\n' " + printfArgs.join(" ") + ' > "$TMP_PERSIST" || exit 1',
         ];
 
@@ -1466,7 +1498,7 @@
           'WRITTEN=0',
           'for dir in /data/adb/modules/impad_ultra_zygisk /data/adb/modules_update/impad_ultra_zygisk; do',
           '  if [ -d "$dir" ]; then',
-          '    TMP="$dir/.scope.conf.tmp"',
+          '    TMP="$dir/.scope.conf.tmp.$$"',
           '    cp -f "$PERSIST" "$TMP" || exit 1',
           '    chown 0:0 "$TMP" 2>/dev/null || true',
           '    chmod 0644 "$TMP"',
@@ -1676,13 +1708,16 @@
             'echo "diag_log: $DIAG_LOG"',
             'echo "--- scoped app state ---"',
             'if [ -n "$CONF" ]; then',
-            '  while IFS= read -r raw_line; do',
+            '  while IFS= read -r raw_line || [ -n "$raw_line" ]; do',
             '    line=$(printf "%s" "$raw_line" | tr -d "\\r" | sed "s/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//")',
             '    [ -n "$line" ] || continue',
             '    target="${line%%=*}"',
             '    case "$target" in',
             '      *@*) pkg="${target%@*}"; uid_spec="${target#*@}" ;;',
             '      *) pkg="$target"; uid_spec="all" ;;',
+            '    esac',
+            '    case "$pkg" in',
+            '      ""|*/*|*..*) continue ;;',
             '    esac',
             '    UID_LIST=""',
             '    if [ "$uid_spec" = "all" ]; then',

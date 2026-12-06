@@ -8,6 +8,7 @@ import io.github.ezta23x.impadultra.core.afterApplicationAttach
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookDexMethodToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
+import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Modifier
@@ -29,7 +30,7 @@ internal class CustomWeWorkHooker : AppHooker {
     }
 
     override fun matchesPackage(packageName: String): Boolean =
-        customPackages.any { packageName.contains(it) }
+        customPackages.any { matchesPackageFamily(packageName, it) }
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
         classLoader.hasAnyClass("com.tencent.wework.common.utils.WwUtil")

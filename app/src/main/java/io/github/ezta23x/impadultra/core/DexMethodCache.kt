@@ -72,7 +72,11 @@ internal class DexMethodCache private constructor(
             logger = logger,
         )
 
-        internal fun cleanupLegacyTraces(dataDir: String?, removeMethodCache: Boolean = false) {
+        internal fun cleanupLegacyTraces(
+            dataDir: String?,
+            removeMethodCache: Boolean = false,
+            removeDiagLog: Boolean = false,
+        ) {
             runCatching {
                 val dir = dataDir?.takeIf { it.isNotBlank() } ?: return
                 val root = File(dir)
@@ -82,6 +86,8 @@ internal class DexMethodCache private constructor(
                 if (removeMethodCache) {
                     File(codeCache, CACHE_FILE_NAME).takeIf { it.exists() }?.delete()
                     File(codeCache, LOCK_FILE_NAME).takeIf { it.exists() }?.delete()
+                }
+                if (removeDiagLog) {
                     File(codeCache, DIAG_LOG_FILE_NAME).takeIf { it.exists() }?.delete()
                 }
                 codeCache.listFiles()?.forEach { file ->
@@ -181,7 +187,7 @@ internal class DexMethodCache private constructor(
             }.getOrNull()
 
             if (pkgIdentity != null) {
-                return "${pkgIdentity}_${tinkerStamp}_${BuildConfig.VERSION_CODE}"
+                return "${pkgIdentity}_${tinkerStamp}_${BuildConfig.VERSION_CODE}_${BuildConfig.VERSION_NAME}"
             }
 
             val apkIdentity = runCatching {
@@ -189,7 +195,7 @@ internal class DexMethodCache private constructor(
                 "${apk.length()}_${apk.lastModified()}"
             }.getOrDefault("unknown")
 
-            return "${apkIdentity}_${tinkerStamp}_${BuildConfig.VERSION_CODE}"
+            return "${apkIdentity}_${tinkerStamp}_${BuildConfig.VERSION_CODE}_${BuildConfig.VERSION_NAME}"
         }
     }
 
@@ -213,10 +219,10 @@ internal class DexMethodCache private constructor(
         val foundMethod = DexKitBridge.create(classLoader, true).use { bridge ->
             bridge.finder()
         }
+        val method = foundMethod.getMethodInstance(classLoader)
         putAndFlush(cacheKey, foundMethod.serialize())
-        return foundMethod.getMethodInstance(classLoader).also {
-            logger(Log.DEBUG, TAG, "Resolved [$cacheKey]: $it")
-        }
+        logger(Log.DEBUG, TAG, "Resolved [$cacheKey]: $method")
+        return method
     }
 
     internal data class ResolvedMethods(
@@ -273,6 +279,7 @@ internal class DexMethodCache private constructor(
         optionalFinders: Map<String, DexKitBridge.() -> DexMethod?> = emptyMap(),
         invalidateOnFailure: Boolean = true,
         persistOptionalAbsent: Boolean = true,
+        persistCallersWhen: (Map<String, Method?>) -> Boolean = { true },
         callerFilter: (targetKey: String, targetMethod: Method, callerClassName: String, optionalMethods: Map<String, Method?>) -> Boolean =
             { _, _, _, _ -> true },
     ): ResolvedHooks = synchronized(lock) {
@@ -316,10 +323,12 @@ internal class DexMethodCache private constructor(
                 }
             }
 
-            recordProperty(
-                callersCacheKey,
-                encodeExecutableDescriptors(callerExecutables.keys.toList()),
-            )
+            if (persistCallersWhen(combined.optionalMethods)) {
+                recordProperty(
+                    callersCacheKey,
+                    encodeExecutableDescriptors(callerExecutables.keys.toList()),
+                )
+            }
             flushProps()
             return ResolvedHooks(combined.methods, combined.optionalMethods, callerExecutables.values.toList())
         }

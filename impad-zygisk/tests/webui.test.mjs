@@ -479,6 +479,61 @@ test("visibilitychange auto-refreshes runtime badges without clobbering unsaved 
   assert.equal(ui.ctx.isDirty(), true);
   assert.equal(probeCmds.length, 1);
   assert.ok(probeCmds[0].includes("PS_SNAP"));
+  assert.ok(probeCmds[0].includes("set -f"));
+  assert.ok(probeCmds[0].includes("set +f"));
   assert.ok(probeCmds[0].includes("/system/bin/ps"));
   assert.ok(probeCmds[0].includes("/system/bin/pidof"));
+});
+
+test("classifyKnown respects package boundaries and auto-prune preserves @all and pid temp suffixes", async () => {
+  const ui = await createWebUiSandbox();
+  assert.equal(ui.ctx.classifyKnown("com.tencent.mms"), null);
+  assert.equal(ui.ctx.classifyKnown("com.tencent.mmkv"), null);
+  assert.equal(ui.ctx.classifyKnown("com.tencent.timer"), null);
+  assert.equal(ui.ctx.classifyKnown("com.tencent.weworks"), null);
+  assert.equal(ui.ctx.classifyKnown("com.tencent.mm.clone").kind, "clone");
+
+  let prunedCmd = "";
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "com.tencent.mm@all",
+            "com.removed.app@0",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("__USER__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__USERMETA__:0:主空间",
+            "__USERMETA__:999:分身",
+            "__USER__:0",
+            "package:com.tencent.mm",
+            "__SYS__",
+            "__USER__:999",
+            "package:com.tencent.mm",
+            "__SYS__",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("PRUNED_OK")) {
+        prunedCmd = cmd;
+        ui.ctx[cbName](0, "PRUNED_OK\n", "");
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([{ packageName: "com.tencent.mm", appLabel: "微信" }]);
+    },
+  });
+
+  assert.ok(prunedCmd.includes("com.tencent.mm@all"), "auto-prune should preserve @all entries");
+  assert.ok(prunedCmd.includes(".tmp.$$"), "temp files should use $$ pid suffix");
 });

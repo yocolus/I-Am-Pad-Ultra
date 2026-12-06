@@ -44,11 +44,7 @@ impl ImpPadModule {
     }
 }
 
-unsafe fn read_jstring(env: *mut RawJNIEnv, field_ptr: *mut jstring) -> Option<String> {
-    if field_ptr.is_null() {
-        return None;
-    }
-    let jstr = *field_ptr;
+unsafe fn read_jstring_ref(env: *mut RawJNIEnv, jstr: jstring) -> Option<String> {
     if jstr.is_null() {
         return None;
     }
@@ -62,6 +58,13 @@ unsafe fn read_jstring(env: *mut RawJNIEnv, field_ptr: *mut jstring) -> Option<S
         .into_owned();
     ((*fns).v1_6.ReleaseStringUTFChars)(env, jstr, chars);
     Some(s)
+}
+
+unsafe fn read_jstring(env: *mut RawJNIEnv, field_ptr: *mut jstring) -> Option<String> {
+    if field_ptr.is_null() {
+        return None;
+    }
+    read_jstring_ref(env, *field_ptr)
 }
 
 /// Read dex.list and validate sequential ordering (classes.dex, classes2.dex, ...).
@@ -187,6 +190,23 @@ fn is_user_app_process(nice_name: &str, uid: i32) -> bool {
     !root.is_empty() && root.contains('.')
 }
 
+fn matches_package_family(pkg: &str, base: &str) -> bool {
+    let bytes = pkg.as_bytes();
+    let blen = base.len();
+    let mut offset = 0usize;
+    while let Some(pos) = pkg[offset..].find(base) {
+        let idx = offset + pos;
+        let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let next_idx = idx + blen;
+        let next_ok = next_idx >= bytes.len() || !bytes[next_idx].is_ascii_alphabetic();
+        if prev_ok && next_ok {
+            return true;
+        }
+        offset = idx + 1;
+    }
+    false
+}
+
 fn infer_host_kind(root: &str, adapter: Option<&str>) -> HostKind {
     if let Some(hint) = adapter {
         if hint.eq_ignore_ascii_case("qq") {
@@ -205,13 +225,17 @@ fn infer_host_kind(root: &str, adapter: Option<&str>) -> HostKind {
             return HostKind::Generic;
         }
     }
-    if root.contains("com.tencent.mobileqq") || root.contains("com.tencent.tim") {
+    if matches_package_family(root, "com.tencent.mobileqq")
+        || matches_package_family(root, "com.tencent.tim")
+    {
         HostKind::QqCow
-    } else if root.contains("com.tencent.mm") {
+    } else if matches_package_family(root, "com.tencent.mm") {
         HostKind::WeChat
-    } else if root.contains("com.xunmeng.pinduoduo") {
+    } else if matches_package_family(root, "com.xunmeng.pinduoduo") {
         HostKind::Pdd
-    } else if root.contains("com.tencent.wework") || root.contains("com.xingin.xhs") {
+    } else if matches_package_family(root, "com.tencent.wework")
+        || matches_package_family(root, "com.xingin.xhs")
+    {
         HostKind::NoDexKit
     } else {
         HostKind::Generic
@@ -364,16 +388,61 @@ fn qq_needs_hook_fallback(
     }
     let b = brand.trim().to_ascii_lowercase();
     let m = manufacturer.trim().to_ascii_lowercase();
-    if matches!(b.as_str(), "oppo" | "oneplus" | "realme" | "eebbk") {
+    if matches!(b.as_str(), "oppo" | "oneplus" | "realme" | "eebbk")
+        || matches!(m.as_str(), "oppo" | "oneplus" | "realme" | "eebbk")
+    {
         return true;
     }
-    if m == "vivo" {
+    if matches!(b.as_str(), "vivo" | "iqoo") || matches!(m.as_str(), "vivo" | "iqoo") {
         return !vivo_ok;
     }
-    if b == "lenovo" {
+    if b == "lenovo" || m == "lenovo" {
         return !zui_ok;
     }
     !char_ok
+}
+
+#[cfg(target_os = "android")]
+unsafe fn probe_vivo_ft_device_type(env: *mut RawJNIEnv) -> Option<String> {
+    if env.is_null() {
+        return None;
+    }
+    let fns = *env;
+    let ft_cls = ((*fns).v1_6.FindClass)(env, c"android/util/FtDeviceInfo".as_ptr());
+    if ft_cls.is_null() || ((*fns).v1_6.ExceptionCheck)(env) != JNI_FALSE {
+        ((*fns).v1_6.ExceptionClear)(env);
+        if !ft_cls.is_null() {
+            ((*fns).v1_6.DeleteLocalRef)(env, ft_cls);
+        }
+        return None;
+    }
+    let mid = ((*fns).v1_6.GetStaticMethodID)(
+        env,
+        ft_cls,
+        c"getDeviceType".as_ptr(),
+        c"()Ljava/lang/String;".as_ptr(),
+    );
+    if mid.is_null() || ((*fns).v1_6.ExceptionCheck)(env) != JNI_FALSE {
+        ((*fns).v1_6.ExceptionClear)(env);
+        ((*fns).v1_6.DeleteLocalRef)(env, ft_cls);
+        return None;
+    }
+    let obj = ((*fns).v1_6.CallStaticObjectMethod)(env, ft_cls, mid);
+    let has_exc = ((*fns).v1_6.ExceptionCheck)(env) != JNI_FALSE;
+    if has_exc || obj.is_null() {
+        if has_exc {
+            ((*fns).v1_6.ExceptionClear)(env);
+        }
+        if !obj.is_null() {
+            ((*fns).v1_6.DeleteLocalRef)(env, obj);
+        }
+        ((*fns).v1_6.DeleteLocalRef)(env, ft_cls);
+        return None;
+    }
+    let val = read_jstring_ref(env, obj as jstring);
+    ((*fns).v1_6.DeleteLocalRef)(env, obj);
+    ((*fns).v1_6.DeleteLocalRef)(env, ft_cls);
+    val
 }
 
 #[cfg(target_os = "android")]
@@ -473,23 +542,37 @@ pub unsafe fn do_pre_app_specialize(module: &mut ImpPadModule, args: *mut AppSpe
                     CowOverrideResult::Updated | CowOverrideResult::AlreadySatisfied
                 )
             };
+            let vivo_is_vendor = brand.trim().eq_ignore_ascii_case("vivo")
+                || brand.trim().eq_ignore_ascii_case("iqoo")
+                || manufacturer.trim().eq_ignore_ascii_case("vivo")
+                || manufacturer.trim().eq_ignore_ascii_case("iqoo");
+            let ft_device_type = if is_ok(vivo_res) && vivo_is_vendor {
+                probe_vivo_ft_device_type(module.env)
+            } else {
+                None
+            };
+            let vivo_runtime_ok = is_ok(vivo_res)
+                && ft_device_type
+                    .as_deref()
+                    .is_none_or(|v| v.eq_ignore_ascii_case("tablet"));
+
             if !qq_needs_hook_fallback(
                 &brand,
                 &manufacturer,
                 is_ok(char_res),
                 is_ok(zui_res),
-                is_ok(vivo_res),
+                vivo_runtime_ok,
                 fold_res == CowOverrideResult::Failed,
             ) {
                 logi!(
                     "Zygisk: {root} zero-hook COW ({nice_name}, brand={brand}, mfg={manufacturer}) \
-                     char={char_res:?} muiltdisplay={fold_res:?} zui={zui_res:?} vivo={vivo_res:?}"
+                     char={char_res:?} muiltdisplay={fold_res:?} zui={zui_res:?} vivo={vivo_res:?} vivo_rt={vivo_runtime_ok}"
                 );
                 (*module.api).set_option(DLCLOSE_MODULE_LIBRARY);
                 return;
             }
             logi!(
-                "Zygisk: {root} ({nice_name}, brand={brand}, mfg={manufacturer}) enabling system-API hook fallback"
+                "Zygisk: {root} ({nice_name}, brand={brand}, mfg={manufacturer}, vivo_rt={vivo_runtime_ok}) enabling system-API hook fallback"
             );
         }
         #[cfg(not(target_os = "android"))]
@@ -546,8 +629,17 @@ pub unsafe fn do_pre_app_specialize(module: &mut ImpPadModule, args: *mut AppSpe
     module.enabled = true;
 }
 
+unsafe fn cleanup_failed_injection(module: &mut ImpPadModule) {
+    module.dex_buffers.clear();
+    if !module.dexkit_handle.is_null() {
+        libc::dlclose(module.dexkit_handle);
+        module.dexkit_handle = std::ptr::null_mut();
+    }
+}
+
 pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const AppSpecializeArgs) {
     if !module.enabled || module.dex_buffers.is_empty() {
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -560,7 +652,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
     let sys_cl_class = ((*fns).v1_6.FindClass)(module.env, c"java/lang/ClassLoader".as_ptr());
     if sys_cl_class.is_null() {
         ((*fns).v1_6.ExceptionClear)(module.env);
-        module.dex_buffers.clear();
+        cleanup_failed_injection(module);
         return;
     }
     let get_sys_id = ((*fns).v1_6.GetStaticMethodID)(
@@ -572,7 +664,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
     if get_sys_id.is_null() {
         ((*fns).v1_6.ExceptionClear)(module.env);
         ((*fns).v1_6.DeleteLocalRef)(module.env, sys_cl_class);
-        module.dex_buffers.clear();
+        cleanup_failed_injection(module);
         return;
     }
     let parent = ((*fns).v1_6.CallStaticObjectMethod)(module.env, sys_cl_class, get_sys_id);
@@ -582,7 +674,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
         if !parent.is_null() {
             ((*fns).v1_6.DeleteLocalRef)(module.env, parent);
         }
-        module.dex_buffers.clear();
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -590,6 +682,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
     ((*fns).v1_6.DeleteLocalRef)(module.env, parent);
     if cl.is_null() {
         loge!("Zygisk: failed to build InMemoryDexClassLoader");
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -601,6 +694,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
     if entry_cls.is_null() {
         loge!("Zygisk: ZygiskEntry class not found");
         ((*fns).v1_6.DeleteGlobalRef)(module.env, cl);
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -608,6 +702,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
         loge!("Zygisk: failed to register ZygiskEntry bootstrap JNI");
         ((*fns).v1_6.DeleteLocalRef)(module.env, entry_cls);
         ((*fns).v1_6.DeleteGlobalRef)(module.env, cl);
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -628,6 +723,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
         ((*fns).v1_6.ExceptionClear)(module.env);
         ((*fns).v1_6.DeleteLocalRef)(module.env, entry_cls);
         ((*fns).v1_6.DeleteGlobalRef)(module.env, cl);
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -640,6 +736,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
         }
         ((*fns).v1_6.DeleteLocalRef)(module.env, entry_cls);
         ((*fns).v1_6.DeleteGlobalRef)(module.env, cl);
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -673,6 +770,7 @@ pub unsafe fn do_post_app_specialize(module: &mut ImpPadModule, _args: *const Ap
     ((*fns).v1_6.DeleteLocalRef)(module.env, entry_cls);
     if failed {
         ((*fns).v1_6.DeleteGlobalRef)(module.env, cl);
+        cleanup_failed_injection(module);
         return;
     }
 
@@ -841,8 +939,25 @@ mod tests {
         assert!(qq_needs_hook_fallback("OPPO", "OPPO", true, false, false, false));
         assert!(qq_needs_hook_fallback("OnePlus", "OnePlus", true, false, false, false));
         assert!(qq_needs_hook_fallback("realme", "realme", true, false, false, false));
+        assert!(qq_needs_hook_fallback("iQOO", "vivo", true, false, false, false));
+        assert!(!qq_needs_hook_fallback("iQOO", "vivo", true, false, true, false));
+        assert!(qq_needs_hook_fallback("BBK", "EEBBK", true, false, false, false));
+        assert!(qq_needs_hook_fallback("motorola", "Lenovo", true, false, false, false));
+        assert!(!qq_needs_hook_fallback("motorola", "Lenovo", true, true, false, false));
         assert!(qq_needs_hook_fallback("Xiaomi", "Xiaomi", false, false, false, false));
         assert!(qq_needs_hook_fallback("Xiaomi", "Xiaomi", true, false, false, true));
+    }
+
+    #[test]
+    fn package_family_matcher_respects_boundaries() {
+        assert!(matches_package_family("com.tencent.mm", "com.tencent.mm"));
+        assert!(matches_package_family("com.tencent.mm2", "com.tencent.mm"));
+        assert!(matches_package_family("com.tencent.mm.clone", "com.tencent.mm"));
+        assert!(matches_package_family("clone.com.tencent.mobileqq", "com.tencent.mobileqq"));
+        assert!(!matches_package_family("com.tencent.mms", "com.tencent.mm"));
+        assert!(!matches_package_family("com.tencent.mmkv", "com.tencent.mm"));
+        assert!(!matches_package_family("com.tencent.timer", "com.tencent.tim"));
+        assert!(!matches_package_family("mycom.tencent.mm", "com.tencent.mm"));
     }
 
     #[test]

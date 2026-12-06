@@ -3,7 +3,7 @@
 # I'm Pad Ultra Zygisk 模块卸载清理。
 SCOPE_CONF="/data/adb/impad_ultra_scope.conf"
 if [ -f "$SCOPE_CONF" ]; then
-  while IFS= read -r raw_line; do
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     line=$(printf "%s" "$raw_line" | tr -d "\r" | sed "s/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//")
     [ -n "$line" ] || continue
     target="${line%%=*}"

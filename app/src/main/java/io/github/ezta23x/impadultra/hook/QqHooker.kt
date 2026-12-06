@@ -9,9 +9,11 @@ import io.github.ezta23x.impadultra.core.DexMethodCache
 import io.github.ezta23x.impadultra.core.PropCowNative
 import io.github.ezta23x.impadultra.core.ZygiskRuntimeInfo
 import io.github.ezta23x.impadultra.core.hasAnyClass
+import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
+import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -45,7 +47,7 @@ internal class QqHooker : AppHooker {
         internal const val EEBBK_FEATURE_PAD = "com.eebbk.features.pad"
 
         internal fun isTargetPackage(packageName: String?): Boolean =
-            packageName != null && TARGET_PACKAGES.any { packageName.contains(it) }
+            packageName != null && TARGET_PACKAGES.any { matchesPackageFamily(packageName, it) }
 
         internal fun isTabletCharacteristics(value: String?): Boolean =
             value?.contains(VALUE_TABLET) == true
@@ -63,7 +65,8 @@ internal class QqHooker : AppHooker {
             ftDeviceType: String?,
         ): Boolean {
             if (!vivoPropOk) return false
-            if (manufacturer.orEmpty().trim().equals("vivo", ignoreCase = true)) {
+            val m = manufacturer.orEmpty().trim().lowercase()
+            if (m == "vivo" || m == "iqoo") {
                 return ftDeviceType == null || ftDeviceType.equals(VALUE_TABLET, ignoreCase = true)
             }
             return true
@@ -95,13 +98,15 @@ internal class QqHooker : AppHooker {
             if (foldFailed) return true
             val b = brand.orEmpty().trim().lowercase()
             val m = manufacturer.orEmpty().trim().lowercase()
-            if (b in setOf("oppo", "oneplus", "realme", "eebbk")) {
+            if (b in setOf("oppo", "oneplus", "realme", "eebbk") ||
+                m in setOf("oppo", "oneplus", "realme", "eebbk")
+            ) {
                 return true
             }
-            if (m == "vivo") {
+            if (b in setOf("vivo", "iqoo") || m in setOf("vivo", "iqoo")) {
                 return !vivoOk
             }
-            if (b == "lenovo") {
+            if (b == "lenovo" || m == "lenovo") {
                 return !zuiOk
             }
             return !charOk
@@ -118,8 +123,8 @@ internal class QqHooker : AppHooker {
             if (!charOk || foldFailed) return true
             val b = brand.orEmpty().trim().lowercase()
             val m = manufacturer.orEmpty().trim().lowercase()
-            if (m == "vivo" && !vivoOk) return true
-            if (b == "lenovo" && !zuiOk) return true
+            if ((b in setOf("vivo", "iqoo") || m in setOf("vivo", "iqoo")) && !vivoOk) return true
+            if ((b == "lenovo" || m == "lenovo") && !zuiOk) return true
             return false
         }
     }
@@ -252,7 +257,11 @@ internal class QqHooker : AppHooker {
                 .filter { method ->
                     method.name == "hasFeature" &&
                         method.parameterTypes.firstOrNull() == String::class.java &&
-                        method.returnType == Boolean::class.javaPrimitiveType
+                        method.returnType == Boolean::class.javaPrimitiveType &&
+                        !Modifier.isAbstract(method.modifiers) &&
+                        !Modifier.isNative(method.modifiers) &&
+                        !method.isBridge &&
+                        !method.isSynthetic
                 }
                 .forEach { hasFeature ->
                     runCatching {
@@ -279,7 +288,9 @@ internal class QqHooker : AppHooker {
             installedCount++
         }
 
-        if ("EEBBK".equals(Build.BRAND, ignoreCase = true)) {
+        if ("EEBBK".equals(Build.BRAND, ignoreCase = true) ||
+            "EEBBK".equals(Build.MANUFACTURER, ignoreCase = true)
+        ) {
             runCatching {
                 @SuppressLint("PrivateApi")
                 val pmCls = Class.forName(
@@ -287,18 +298,31 @@ internal class QqHooker : AppHooker {
                     false,
                     param.classLoader,
                 )
-                val hasSysFeature = pmCls.getDeclaredMethod("hasSystemFeature", String::class.java)
-                hasSysFeature.isAccessible = true
-                module.hook(hasSysFeature)
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept { chain ->
-                        if (chain.args.firstOrNull() == EEBBK_FEATURE_PAD) {
-                            true
-                        } else {
-                            chain.proceed()
+                pmCls.declaredMethods
+                    .filter { method ->
+                        method.name == "hasSystemFeature" &&
+                            method.parameterTypes.firstOrNull() == String::class.java &&
+                            method.returnType == Boolean::class.javaPrimitiveType &&
+                            !Modifier.isAbstract(method.modifiers) &&
+                            !Modifier.isNative(method.modifiers) &&
+                            !method.isBridge &&
+                            !method.isSynthetic
+                    }
+                    .forEach { hasSysFeature ->
+                        runCatching {
+                            hasSysFeature.isAccessible = true
+                            module.hook(hasSysFeature)
+                                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                .intercept { chain ->
+                                    if (chain.args.firstOrNull() == EEBBK_FEATURE_PAD) {
+                                        true
+                                    } else {
+                                        chain.proceed()
+                                    }
+                                }
+                            installedCount++
                         }
                     }
-                installedCount++
             }
         }
 
@@ -328,19 +352,18 @@ internal class QqHooker : AppHooker {
         modeLabel: String,
         cow: PropCowNative.CowResult,
     ): Boolean? {
-        val ftDeviceType = if (
-            cow.vivoOk &&
-            Build.MANUFACTURER.orEmpty().trim().equals("vivo", ignoreCase = true)
-        ) {
+        val isVivoVendor = Build.BRAND.orEmpty().trim().lowercase() in setOf("vivo", "iqoo") ||
+            Build.MANUFACTURER.orEmpty().trim().lowercase() in setOf("vivo", "iqoo")
+        val ftDeviceType = if (cow.vivoOk && isVivoVendor) {
             probeFtDeviceType(classLoader)
         } else {
             null
         }
-        val vivoRuntimeOk = isVivoRuntimeTabletOk(
-            Build.MANUFACTURER,
-            cow.vivoOk,
-            ftDeviceType,
-        )
+        val vivoRuntimeOk = if (isVivoVendor) {
+            isVivoRuntimeTabletOk("vivo", cow.vivoOk, ftDeviceType)
+        } else {
+            true
+        }
         module.log(
             Log.INFO,
             TAG,

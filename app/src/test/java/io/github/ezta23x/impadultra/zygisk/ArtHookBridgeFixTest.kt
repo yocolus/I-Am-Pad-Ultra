@@ -56,6 +56,10 @@ class ArtHookBridgeFixTest {
             originalCalls++
             return "orig-$x"
         }
+
+        fun primitiveBoolean(): Boolean = true
+
+        fun primitiveInt(): Int = 42
     }
 
     @Test
@@ -126,6 +130,33 @@ class ArtHookBridgeFixTest {
             assertEquals(listOf("A.before", "B.before", "B.after", "A.after"), events)
         } finally {
             ArtHookBridgeRuntime.unregister(hookId)
+        }
+    }
+
+    @Test
+    fun dispatch_substitutesSafeDefaultWhenHookReturnsNullForPrimitiveMethod() {
+        val target = DispatchTarget()
+        val boolMethod = DispatchTarget::class.java.getDeclaredMethod("primitiveBoolean")
+        val intMethod = DispatchTarget::class.java.getDeclaredMethod("primitiveInt")
+        val boolHookId = ArtHookBridgeRuntime.register(boolMethod, boolMethod, null)
+        val intHookId = ArtHookBridgeRuntime.register(intMethod, intMethod, null)
+        val nullCallback = object : IHookBridge.IMemberHookCallback {
+            override fun beforeHookedMember(param: IHookBridge.IMemberHookParam) {
+                param.result = null
+            }
+
+            override fun afterHookedMember(param: IHookBridge.IMemberHookParam) = Unit
+        }
+
+        try {
+            ArtHookBridgeRuntime.addCallback(boolHookId, nullCallback, priority = 0)
+            ArtHookBridgeRuntime.addCallback(intHookId, nullCallback, priority = 0)
+
+            assertEquals(false, ArtHookBridgeRuntime.dispatch(boolHookId, target, emptyArray()))
+            assertEquals(0, ArtHookBridgeRuntime.dispatch(intHookId, target, emptyArray()))
+        } finally {
+            ArtHookBridgeRuntime.unregister(boolHookId)
+            ArtHookBridgeRuntime.unregister(intHookId)
         }
     }
 }

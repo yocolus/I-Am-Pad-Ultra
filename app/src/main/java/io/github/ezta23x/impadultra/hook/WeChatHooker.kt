@@ -14,6 +14,7 @@ import io.github.ezta23x.impadultra.core.findMethodInHierarchy
 import io.github.ezta23x.impadultra.core.findTinkerAttachMethod
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookToReturn
+import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
@@ -155,7 +156,7 @@ internal class WeChatHooker : AppHooker {
     }
 
     override fun matchesPackage(packageName: String): Boolean =
-        packageName.contains("com.tencent.mm")
+        matchesPackageFamily(packageName, "com.tencent.mm")
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
         classLoader.hasAnyClass(
@@ -237,6 +238,7 @@ internal class WeChatHooker : AppHooker {
                 optionalFinders = optionalFinders,
                 invalidateOnFailure = invalidateOnFailure,
                 persistOptionalAbsent = !isPreAttach,
+                persistCallersWhen = { opt -> !isPreAttach || (opt["m_w3"] != null && opt["m_w4"] != null) },
                 callerFilter = { key, targetMethod, callerCls, opt ->
                     if (key == "m_w1" || callerCls == targetMethod.declaringClass.name) {
                         true

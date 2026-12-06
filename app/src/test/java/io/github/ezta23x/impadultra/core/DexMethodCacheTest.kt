@@ -172,6 +172,9 @@ class DexMethodCacheTest {
         DexMethodCache.cleanupLegacyTraces(dataDir.absolutePath, removeMethodCache = true)
         assertFalse(File(codeCache, DexMethodCache.CACHE_FILE_NAME).exists())
         assertFalse(File(codeCache, DexMethodCache.LOCK_FILE_NAME).exists())
+        assertTrue(logFile.exists())
+
+        DexMethodCache.cleanupLegacyTraces(dataDir.absolutePath, removeDiagLog = true)
         assertFalse(logFile.exists())
     }
 

@@ -26,3 +26,20 @@ internal fun ClassLoader?.hasAnyClass(vararg classNames: String): Boolean {
         runCatching { Class.forName(name, false, loader) }.isSuccess
     }
 }
+
+internal fun matchesPackageFamily(packageName: String?, basePackage: String): Boolean {
+    if (packageName.isNullOrEmpty() || basePackage.isEmpty()) return false
+    var offset = 0
+    val len = packageName.length
+    val blen = basePackage.length
+    while (offset <= len - blen) {
+        val idx = packageName.indexOf(basePackage, offset)
+        if (idx < 0) return false
+        val prevOk = idx == 0 || !packageName[idx - 1].let { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+        val nextIdx = idx + blen
+        val nextOk = nextIdx >= len || !packageName[nextIdx].let { it in 'a'..'z' || it in 'A'..'Z' }
+        if (prevOk && nextOk) return true
+        offset = idx + 1
+    }
+    return false
+}

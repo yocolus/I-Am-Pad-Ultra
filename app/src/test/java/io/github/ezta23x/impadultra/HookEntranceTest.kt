@@ -98,12 +98,16 @@ class HookEntranceTest {
         assertTrue(weChat.matchesPackage("com.tencent.mm.clone"))
         assertTrue(weChat.matchesPackage("com.tencent.mm2"))
         assertTrue(weChat.matchesPackage("clone.com.tencent.mm"))
+        assertFalse(weChat.matchesPackage("com.tencent.mms"))
+        assertFalse(weChat.matchesPackage("com.tencent.mmkv"))
+        assertFalse(weChat.matchesPackage("mycom.tencent.mm"))
         assertFalse(weChat.matchesPackage("com.example.chat"))
 
         val weWork = WeWorkHooker()
         assertTrue(weWork.matchesPackage("com.tencent.wework"))
         assertTrue(weWork.matchesPackage("com.tencent.wework.work"))
         assertTrue(weWork.matchesPackage("com.tencent.wework2"))
+        assertFalse(weWork.matchesPackage("com.tencent.weworks"))
         assertFalse(weWork.matchesPackage("com.airchina.wecompro"))
 
         val xhs = XhsHooker()
