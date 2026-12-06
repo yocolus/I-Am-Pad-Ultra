@@ -1,1 +1,11 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
+contact_links:
+  - name: 使用文档与支持列表 / Documentation & Supported Apps
+    url: https://github.com/yocolus/I-Am-Pad-Ultra/blob/master/README.md
+    about: 查看安装指南、双模式说明、支持应用列表与多开配置方法
+  - name: 最新版本下载 / Latest Releases
+    url: https://github.com/yocolus/I-Am-Pad-Ultra/releases
+    about: 下载最新 Zygisk 模块压缩包与 LSPosed APK
+  - name: LSPosed 模块仓库 / LSPosed Modules Repo
+    url: https://github.com/Xposed-Modules-Repo/io.github.ezta23x.impadultra/releases
+    about: 查看 LSPosed 官方模块仓库同步发布的 APK 版本

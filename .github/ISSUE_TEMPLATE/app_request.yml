@@ -1,0 +1,69 @@
+name: App Adaptation / 新应用适配申请
+description: 申请新增平板协同登录应用或政企定制客户端适配 · Request tablet co-login support for a new app or enterprise client
+title: "[App]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提交新应用适配申请！
+        > **前提说明**：本模块仅能适配**官方本身在真实平板上支持「手机 + 平板同时在线」**的应用。若目标应用的服务端策略本身不支持平板端共存，模块无法突破服务端互踢限制。
+
+        Welcome! Please note that this module can only adapt apps whose **official tablet client natively supports simultaneous phone + tablet login**.
+
+  - type: input
+    id: app_name
+    attributes:
+      label: 应用名称 / App Name
+      placeholder: e.g. 某企业微信定制版 / 某通讯应用
+    validations:
+      required: true
+
+  - type: input
+    id: package_name
+    attributes:
+      label: 应用包名 / Package Name
+      description: 可在系统应用详情或管理器中查看完整包名
+      placeholder: e.g. com.example.app
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本与获取渠道 / App Version & Source
+      description: 请说明当前测试版本号及下载来源（应用商店 / 官网链接 / 内部发布）
+      placeholder: e.g. v3.2.1（酷安 / Google Play / 官网）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: app_family
+    attributes:
+      label: 应用类型 / App Family
+      options:
+        - 企业微信 / 政企定制端
+        - 钉钉 / 专属钉钉定制端
+        - QQ / TIM 系应用
+        - 独立原生应用（非上述系定制端）
+        - 不确定 / Not sure
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: prerequisites
+    attributes:
+      label: 适配前提确认 / Prerequisites
+      options:
+        - label: 我确认该应用在真实平板设备上支持与手机同时在线登录（Confirmed this app natively supports phone + tablet co-login on a real tablet）
+          required: true
+        - label: 我已确认 README 支持列表中尚未包含该应用，且未在 Issues 中重复提交（Confirmed this app is not already supported or requested）
+          required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: 登录机制与补充说明 / Co-login Behavior & Additional Context
+      description: 请补充该应用在平板端的登录方式（例如扫码同时在线 / 独立平板登录入口）、是否已知其他可用方案，以及你是否方便配合后续真机测试
+    validations:
+      required: true

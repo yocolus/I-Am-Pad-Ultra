@@ -1,19 +1,21 @@
 name: Bug Report / 问题反馈
-description: 反馈偶发掉线、适配失效或兼容性问题 · Report drops, compatibility, or module issues
+description: 反馈闪退、偶发掉线、适配失效或兼容性问题 · Report crashes, drops, or compatibility issues
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈问题！请按以下模板填写关键环境信息，有助于快速定位跨机型与跨版本问题。
-        Thanks for reporting! Please fill in the environment details below so we can diagnose device- and ROM-specific issues quickly.
+        感谢反馈问题！请先搜索已有 Issues 确认非重复反馈，并完整填写下方环境信息。
+        Zygisk 用户排查冷启动或适配失效时，建议先在 WebUI 开启 **「详细日志」** 并点击 **「保存」**，复现后点击 **「复制诊断信息」** 贴入日志栏（排障后请关闭详细日志）。
+
+        Thanks for reporting! Please search existing issues first and fill in the environment details below. For Zygisk cold-start or hook issues, enable **Detailed log** in WebUI, tap **Save**, reproduce, then tap **Copy diagnostic info** (turn it off afterwards).
 
   - type: input
     id: device
     attributes:
       label: 手机型号与系统 / Device Model & ROM
-      description: 例如：小米 14 (HyperOS 2)、OPPO Find X8 (ColorOS 15)、Pixel 9 (AOSP)
+      description: 例如：小米 14 (HyperOS 2)、vivo X200 (OriginOS 5)、OPPO Find X8 (ColorOS 15)、Pixel 9 (AOSP)
       placeholder: e.g. Xiaomi 14 / HyperOS 2.0
     validations:
       required: true
@@ -40,10 +42,11 @@ body:
     attributes:
       label: Root 与注入环境 / Root & Framework Environment
       options:
-        - KernelSU + ZygiskNext
-        - KernelSU + ReZygisk
-        - Magisk + Zygisk
-        - LSPosed / JingMatrix / ReLSPosed
+        - KernelSU / KernelSU Next / SukiSU + ZygiskNext
+        - KernelSU / KernelSU Next / SukiSU + ReZygisk
+        - APatch + ZygiskNext / ReZygisk
+        - Magisk + 内置 Zygisk / ZygiskNext / ReZygisk
+        - LSPosed (JingMatrix / ReLSPosed / 官方版)
         - LSPatch
         - Other (请在下方补充)
     validations:
@@ -63,42 +66,66 @@ body:
     id: module_version
     attributes:
       label: 模块版本 / Module Version
-      placeholder: e.g. v1.5.4
+      placeholder: e.g. v1.6.0-pre.3 / v1.6.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: target_app
+    attributes:
+      label: 目标应用 / Target App
+      options:
+        - QQ (com.tencent.mobileqq)
+        - TIM (com.tencent.tim)
+        - 微信 / WeChat (com.tencent.mm)
+        - 企业微信 / WeCom (com.tencent.wework)
+        - 钉钉国内版 / DingTalk CN (com.alibaba.android.rimet)
+        - 钉钉国际版 / DingTalk Global (com.alibaba.dingtalk.global)
+        - 小红书 / Xiaohongshu (com.xingin.xhs)
+        - 拼多多 / Pinduoduo (com.xunmeng.pinduoduo)
+        - 政企定制端（国航之翼 / 粤政易 / 中建门户 / 中电建）
+        - 模块本身 / WebUI / 安装与升级
+        - 其他 / Multiple
     validations:
       required: true
 
   - type: input
-    id: target_app
+    id: app_version
     attributes:
-      label: 目标应用与版本 / Target App & Version
-      description: 请写明具体版本号及渠道（国内版 / Play 版）
-      placeholder: e.g. 微信 8.0.80 / QQ 9.3.90
+      label: 应用版本、渠道与运行空间 / App Version, Channel & User Space
+      description: 请注明版本号、渠道（国内版 / Play 版 / 国际版）以及为主空间（@0）还是系统双开分身（如 @999）；若反馈模块自身问题可填 N/A
+      placeholder: e.g. 微信 8.0.80 国内版，主空间 (@0) / 双开分身 (@999)
     validations:
       required: true
 
   - type: checkboxes
-    id: dual_mode_check
+    id: preflight_check
     attributes:
       label: 互斥与生效自检 / Pre-flight Checklist
       options:
-        - label: 我确认未对同一应用同时启用 Zygisk 模式与 LSPosed 模式（I confirmed Zygisk and LSPosed are NOT both enabled for the same app）
+        - label: 我确认未对同一应用同时启用 Zygisk 模式与 LSPosed 模式（Confirmed Zygisk and LSPosed are NOT both enabled for the same app）
           required: true
-        - label: 我已按要求强行停止目标应用，或在刷入/更新 Zygisk 后重启手机（I force-stopped the target app, or rebooted after installing/updating Zygisk）
+        - label: 我已按要求强行停止目标应用，或在刷入 / 更新 Zygisk 模块后重启手机（Force-stopped target app, or rebooted after installing/updating Zygisk）
+          required: true
+        - label: 我已搜索已有 Issues 并确认使用的是最新版本，非重复问题（Searched existing issues and verified on the latest release）
           required: true
 
   - type: textarea
     id: description
     attributes:
       label: 问题描述与复现步骤 / Issue Description & Reproduction Steps
-      description: 请说明具体现象（例如：无法弹出平板登录选项、退后台几小时后掉线、提示风控异常等）与复现方式
+      description: 请详细描述具体现象（如：无法弹出平板登录选项、退后台掉线、闪退、WebUI 状态异常等）及复现步骤
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: 相关日志 / Logs（可选，强烈建议提供）
-      description: 可提供 `logcat` 中过滤 `ImPad` / `impadultra` 的关键日志（注意脱敏账号信息）
-      render: shell
+      label: 诊断信息与日志 / Diagnostics & Logs（强烈建议提供）
+      description: |
+        - **Zygisk 模式**：WebUI 开启「详细日志」并保存 → 重开应用复现 → 点击「复制诊断信息」粘贴至此处（排障后请关闭详细日志）。
+        - **LSPosed 模式**：粘贴 LSPosed 模块日志，或 `logcat` 过滤 `ImPad` / `impadultra` 的关键日志。
+        提交前请自行检查并脱敏账号、手机号等隐私信息。
+      render: text
     validations:
       required: false

@@ -1,0 +1,39 @@
+name: Question / 使用咨询
+description: 安装配置、多开作用域或使用疑问 · Ask a usage, setup, or configuration question
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前请先查阅 [README 使用说明](https://github.com/yocolus/I-Am-Pad-Ultra/blob/master/README.md)。
+        如遇到明确报错、闪退、掉线或适配失效，请改用 **Bug Report / 问题反馈** 模板并提供日志。
+
+        Please check the [README](https://github.com/yocolus/I-Am-Pad-Ultra/blob/master/README_EN.md) before asking. For crashes, drops, or hook failures, please use the **Bug Report** template instead.
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 当前使用模式 / Active Mode
+      options:
+        - Zygisk 模式
+        - LSPosed 模式
+        - 尚未安装 / 了解阶段
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: docs_check
+    attributes:
+      label: 文档确认 / Documentation Check
+      options:
+        - label: 我已阅读 README 中的安装步骤、注意事项与多开配置说明（I have read the installation and notes sections in README）
+          required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 你的问题 / Your Question
+      description: 请清晰描述你的疑问，并酌情补充设备、系统版本或配置方式
+    validations:
+      required: true
