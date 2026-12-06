@@ -25,9 +25,9 @@
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:strokeWidth="4.0" />
-    <!-- Expand arrow on Pad -->
+    <!-- Inward expand arrow on Pad -->
     <path
-        android:pathData="M63.8,51.6 L76.4,39.0 M68.0,39.0 L76.4,39.0 L76.4,47.4"
+        android:pathData="M76.4,39.0 L63.8,51.6 M72.2,51.6 L63.8,51.6 L63.8,43.2"
         android:strokeColor="#FF000000"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
