@@ -3,8 +3,10 @@ package io.github.ezta23x.impadultra.zygisk
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import io.github.ezta23x.impadultra.bridge.IHookBridge
+import io.github.libxposed.api.XposedInterface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -249,5 +251,121 @@ class ArtHookBridgeFixTest {
         assertTrue("diag log file should still be written when lock fails", diagFile.isFile)
         val content = diagFile.readText()
         assertTrue("diag log content missing expected message: $content", content.contains("DiagTest: fallback log line"))
+    }
+
+    private fun createRuntimeDelegatingBridge(): IHookBridge = object : IHookBridge {
+        override fun hookMethod(
+            member: Member,
+            callback: IHookBridge.IMemberHookCallback,
+            priority: Int,
+        ): IHookBridge.MemberUnhookHandle {
+            val hookId = requireNotNull(ArtHookBridgeRuntime.getHookId(member)) {
+                "Member must already be registered in ArtHookBridgeRuntime: $member"
+            }
+            val reg = ArtHookBridgeRuntime.addCallback(hookId, callback, priority)
+            return object : IHookBridge.MemberUnhookHandle {
+                override fun unhook() {
+                    ArtHookBridgeRuntime.removeCallback(hookId, reg)
+                    if (ArtHookBridgeRuntime.getEntry(hookId)?.callbacks?.isEmpty() == true) {
+                        ArtHookBridgeRuntime.retire(hookId)
+                    }
+                }
+            }
+        }
+
+        override fun isHooked(member: Member): Boolean =
+            ArtHookBridgeRuntime.getHookId(member) != null
+
+        override fun deoptimize(executable: Executable): Boolean = false
+
+        override fun invokeOriginalMethod(method: Method, thisObject: Any?, args: Array<Any?>): Any? =
+            ArtHookBridgeRuntime.invokeOriginal(method, thisObject, args)
+
+        override fun <T> invokeOriginalConstructor(ctor: Constructor<T?>, thisObject: T, args: Array<Any?>) {
+            ArtHookBridgeRuntime.invokeOriginal(ctor, thisObject, args)
+        }
+
+        override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T {
+            throw UnsupportedOperationException()
+        }
+    }
+
+    @Test
+    fun dispatch_allowsInvokeOriginalAfterSelfRetireBeforeProceed() {
+        val target = DispatchTarget()
+        val method = DispatchTarget::class.java.getDeclaredMethod("targetMethod", Int::class.javaPrimitiveType)
+        val hookId = ArtHookBridgeRuntime.register(method, method, null)
+
+        try {
+            val embedded = EmbeddedXposedInterface(createRuntimeDelegatingBridge())
+            lateinit var handle: XposedInterface.HookHandle
+            handle = embedded.hook(method)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    handle.unhook()
+                    chain.proceed()
+                }
+
+            val result = ArtHookBridgeRuntime.dispatch(hookId, target, arrayOf(99))
+            assertEquals("orig-99", result)
+            assertEquals(1, target.originalCalls)
+            assertNull(ArtHookBridgeRuntime.getHookId(method))
+
+            var threwAfterExit = false
+            try {
+                ArtHookBridgeRuntime.invokeOriginal(method, target, arrayOf(1))
+            } catch (_: IllegalArgumentException) {
+                threwAfterExit = true
+            }
+            assertTrue("invokeOriginal after dispatch exits should throw", threwAfterExit)
+        } finally {
+            ArtHookBridgeRuntime.unregister(hookId)
+        }
+    }
+
+    @Test
+    fun dispatch_nestedRetireUnwindsActiveDispatchesCleanly() {
+        val target = DispatchTarget()
+        val outerMethod = DispatchTarget::class.java.getDeclaredMethod("targetMethod", Int::class.javaPrimitiveType)
+        val innerMethod = DispatchTarget::class.java.getDeclaredMethod("primitiveInt")
+        val outerHookId = ArtHookBridgeRuntime.register(outerMethod, outerMethod, null)
+        val innerHookId = ArtHookBridgeRuntime.register(innerMethod, innerMethod, null)
+
+        try {
+            val embedded = EmbeddedXposedInterface(createRuntimeDelegatingBridge())
+            lateinit var innerHandle: XposedInterface.HookHandle
+            innerHandle = embedded.hook(innerMethod).intercept { chain ->
+                innerHandle.unhook()
+                chain.proceed()
+            }
+
+            var innerResult: Any? = null
+            lateinit var outerHandle: XposedInterface.HookHandle
+            outerHandle = embedded.hook(outerMethod).intercept { chain ->
+                outerHandle.unhook()
+                innerResult = ArtHookBridgeRuntime.dispatch(innerHookId, target, emptyArray())
+                chain.proceed()
+            }
+
+            val outerResult = ArtHookBridgeRuntime.dispatch(outerHookId, target, arrayOf(55))
+            assertEquals("orig-55", outerResult)
+            assertEquals(42, innerResult)
+            assertEquals(1, target.originalCalls)
+            assertNull(ArtHookBridgeRuntime.getHookId(outerMethod))
+            assertNull(ArtHookBridgeRuntime.getHookId(innerMethod))
+
+            for (retired in listOf(outerMethod to arrayOf<Any?>(1), innerMethod to emptyArray<Any?>())) {
+                var threw = false
+                try {
+                    ArtHookBridgeRuntime.invokeOriginal(retired.first, target, retired.second)
+                } catch (_: IllegalArgumentException) {
+                    threw = true
+                }
+                assertTrue("activeDispatches leaked for ${retired.first.name}", threw)
+            }
+        } finally {
+            ArtHookBridgeRuntime.unregister(outerHookId)
+            ArtHookBridgeRuntime.unregister(innerHookId)
+        }
     }
 }

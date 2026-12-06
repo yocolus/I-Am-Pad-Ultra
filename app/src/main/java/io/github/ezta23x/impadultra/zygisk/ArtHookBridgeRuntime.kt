@@ -119,6 +119,7 @@ internal object ArtHookBridgeRuntime {
     private val hooks: ConcurrentHashMap<Long, HookEntry> = ConcurrentHashMap()
     private val memberToHookId: ConcurrentHashMap<Member, Long> = ConcurrentHashMap()
     private val hookIdSeq: AtomicLong = AtomicLong(0L)
+    private val activeDispatches: ThreadLocal<ArrayList<HookEntry>?> = ThreadLocal()
 
     internal val hookLock = Any()
 
@@ -184,70 +185,80 @@ internal object ArtHookBridgeRuntime {
     fun dispatch(hookId: Long, thisObj: Any?, args: Array<Any?>): Any? {
         val entry = hooks[hookId]
             ?: throw IllegalStateException("$TAG: no entry for hookId=$hookId")
-        val param = MutableHookParam(entry.member, thisObj, args)
+        val dispatchStack = activeDispatches.get()
+            ?: ArrayList<HookEntry>(4).also { activeDispatches.set(it) }
+        dispatchStack.add(entry)
+        try {
+            val param = MutableHookParam(entry.member, thisObj, args)
 
-        val executed = ArrayList<PrioritizedCallback>(entry.callbacks.size)
-        while (!param.earlyReturn) {
-            val pc = entry.callbacks.firstOrNull { candidate ->
-                executed.none { it === candidate }
-            } ?: break
-            executed.add(pc)
-            try {
-                param.withCallback(pc) { pc.callback.beforeHookedMember(param) }
-            } catch (t: Throwable) {
-                Log.e(TAG, "before callback failed for ${entry.member}", t)
-                param.resetAfterBeforeFailure()
-            }
-        }
-
-        if (!param.earlyReturn) {
-            try {
-                val backup = entry.backupMethod
-                backup.isAccessible = true
-                val invocationArgs = param.args
-                val result = when (entry.member) {
-                    is Constructor<*> -> {
-                        backup.invoke(thisObj, *invocationArgs)
-                        null
-                    }
-                    is Method -> if (java.lang.reflect.Modifier.isStatic(entry.member.modifiers)) {
-                        backup.invoke(null, *invocationArgs)
-                    } else {
-                        backup.invoke(thisObj, *invocationArgs)
-                    }
-                    else -> error("unsupported member: ${entry.member}")
+            val executed = ArrayList<PrioritizedCallback>(entry.callbacks.size)
+            while (!param.earlyReturn) {
+                val pc = entry.callbacks.firstOrNull { candidate ->
+                    executed.none { it === candidate }
+                } ?: break
+                executed.add(pc)
+                try {
+                    param.withCallback(pc) { pc.callback.beforeHookedMember(param) }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "before callback failed for ${entry.member}", t)
+                    param.resetAfterBeforeFailure()
                 }
-                param.result = result
-            } catch (e: InvocationTargetException) {
-                param.throwable = e.targetException ?: e
-            } catch (e: Throwable) {
-                param.throwable = e
             }
-        }
 
-        for (index in executed.size - 1 downTo 0) {
-            val pc = executed[index]
-            val beforeAfter = param.snapshot()
-            try {
-                param.withCallback(pc) { pc.callback.afterHookedMember(param) }
-            } catch (t: Throwable) {
-                Log.e(TAG, "after callback failed for ${entry.member}", t)
-                param.restore(beforeAfter)
+            if (!param.earlyReturn) {
+                try {
+                    val backup = entry.backupMethod
+                    backup.isAccessible = true
+                    val invocationArgs = param.args
+                    val result = when (entry.member) {
+                        is Constructor<*> -> {
+                            backup.invoke(thisObj, *invocationArgs)
+                            null
+                        }
+                        is Method -> if (java.lang.reflect.Modifier.isStatic(entry.member.modifiers)) {
+                            backup.invoke(null, *invocationArgs)
+                        } else {
+                            backup.invoke(thisObj, *invocationArgs)
+                        }
+                        else -> error("unsupported member: ${entry.member}")
+                    }
+                    param.result = result
+                } catch (e: InvocationTargetException) {
+                    param.throwable = e.targetException ?: e
+                } catch (e: Throwable) {
+                    param.throwable = e
+                }
             }
-        }
 
-        val finalThrowable = param.throwable
-        var finalResult = param.result
-        param.clearCallbackState()
-        finalThrowable?.let { throw it }
-        if (finalResult == null && entry.member is Method) {
-            val retType = entry.member.returnType
-            if (retType.isPrimitive && retType != Void.TYPE) {
-                Log.w(TAG, "Hook returned null for primitive return type ${retType.name} on ${entry.member}; substituting default")
-                finalResult = defaultPrimitiveValue(retType)
+            for (index in executed.size - 1 downTo 0) {
+                val pc = executed[index]
+                val beforeAfter = param.snapshot()
+                try {
+                    param.withCallback(pc) { pc.callback.afterHookedMember(param) }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "after callback failed for ${entry.member}", t)
+                    param.restore(beforeAfter)
+                }
+            }
+
+            val finalThrowable = param.throwable
+            var finalResult = param.result
+            param.clearCallbackState()
+            finalThrowable?.let { throw it }
+            if (finalResult == null && entry.member is Method) {
+                val retType = entry.member.returnType
+                if (retType.isPrimitive && retType != Void.TYPE) {
+                    Log.w(TAG, "Hook returned null for primitive return type ${retType.name} on ${entry.member}; substituting default")
+                    finalResult = defaultPrimitiveValue(retType)
+                }
+            }
+            return finalResult
+        } finally {
+            dispatchStack.removeAt(dispatchStack.size - 1)
+            if (dispatchStack.isEmpty()) {
+                activeDispatches.remove()
             }
         }
-        return finalResult
     }
 
     private fun defaultPrimitiveValue(retType: Class<*>): Any = when (retType) {
@@ -262,9 +273,25 @@ internal object ArtHookBridgeRuntime {
         else -> 0
     }
 
-    fun invokeOriginal(member: Member, thisObj: Any?, args: Array<Any?>): Any? {
+    private fun resolveBackupMethod(member: Member): Method? {
         val id = memberToHookId[member]
-        val backup: Method = (if (id != null) hooks[id]?.backupMethod else null)
+        if (id != null) {
+            hooks[id]?.backupMethod?.let { return it }
+        }
+        val stack = activeDispatches.get()
+        if (stack != null) {
+            for (i in stack.size - 1 downTo 0) {
+                val entry = stack[i]
+                if (entry.member == member) {
+                    return entry.backupMethod
+                }
+            }
+        }
+        return null
+    }
+
+    fun invokeOriginal(member: Member, thisObj: Any?, args: Array<Any?>): Any? {
+        val backup: Method = resolveBackupMethod(member)
             ?: throw IllegalArgumentException(
                 "$TAG: member is not hooked: $member",
             )

@@ -115,7 +115,7 @@ internal fun XposedModule.afterApplicationAttach(
         }
     }
 
-    val actionWrapper: (Context) -> Unit = { context ->
+    val actionWrapper: (Context, Boolean) -> Unit = { context, unhookNow ->
         val claimed = synchronized(gateLock) {
             if (completed || inProgress) {
                 false
@@ -138,7 +138,7 @@ internal fun XposedModule.afterApplicationAttach(
                         completed = true
                     }
                 }
-                if (succeeded) {
+                if (succeeded && unhookNow) {
                     unhookInstalled()
                 }
             }
@@ -147,7 +147,7 @@ internal fun XposedModule.afterApplicationAttach(
 
     val activeApp = ZygiskRuntimeInfo.currentApplicationOnCreate.get()?.get()
     if (activeApp != null && activeApp.classLoader === hostClassLoader) {
-        actionWrapper(activeApp)
+        actionWrapper(activeApp, true)
         return
     }
 
@@ -163,7 +163,7 @@ internal fun XposedModule.afterApplicationAttach(
                     val result = chain.proceed()
                     val context = (chain.thisObject as? Context)?.takeIf { it.classLoader != null }
                         ?: (chain.args.firstOrNull() as? Context)
-                    context?.let(actionWrapper)
+                    context?.let { actionWrapper(it, true) }
                     result
                 }
             registerHandle(handle)
@@ -183,7 +183,7 @@ internal fun XposedModule.afterApplicationAttach(
                 .intercept { chain ->
                     val result = chain.proceed()
                     if (chain.thisObject is Application) {
-                        (chain.thisObject as? Context)?.let(actionWrapper)
+                        (chain.thisObject as? Context)?.let { actionWrapper(it, true) }
                     }
                     result
                 }
@@ -201,8 +201,14 @@ internal fun XposedModule.afterApplicationAttach(
         val handle = hook(callApplicationOnCreate)
             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept { chain ->
-                (chain.args.firstOrNull() as? Application)?.let(actionWrapper)
-                chain.proceed()
+                (chain.args.firstOrNull() as? Application)?.let { actionWrapper(it, false) }
+                try {
+                    chain.proceed()
+                } finally {
+                    if (synchronized(gateLock) { completed }) {
+                        unhookInstalled()
+                    }
+                }
             }
         registerHandle(handle)
     }.onFailure {

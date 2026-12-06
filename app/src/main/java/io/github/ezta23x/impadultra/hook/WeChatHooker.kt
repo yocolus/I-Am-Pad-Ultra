@@ -589,18 +589,18 @@ internal class WeChatHooker : AppHooker {
                 runCatching { handle.unhook() }
             }
         }
-        val tryRun: (Context, ClassLoader, Boolean, Boolean) -> Unit = { context, classLoader, isEarlyAttempt, refreshDeviceType ->
+        val tryRun: (Context, ClassLoader, Boolean, Boolean, Boolean) -> Unit = { context, classLoader, isEarlyAttempt, refreshDeviceType, unhookNow ->
             gate.tryInstall {
                 action(context, classLoader, isEarlyAttempt, refreshDeviceType)
             }
-            if (gate.isInstalled) {
+            if (unhookNow && gate.isInstalled) {
                 unhookStartupHandles()
             }
         }
 
         val activeApp = ZygiskRuntimeInfo.currentApplicationOnCreate.get()?.get()
         if (activeApp != null && activeApp.classLoader === hostClassLoader) {
-            tryRun(activeApp, hostClassLoader, false, true)
+            tryRun(activeApp, hostClassLoader, false, true, true)
             return
         }
 
@@ -618,7 +618,7 @@ internal class WeChatHooker : AppHooker {
                                     ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = context?.classLoader
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, false, true)
+                                    tryRun(context, classLoader, false, true, true)
                                 }
                             }
                             result
@@ -640,10 +640,16 @@ internal class WeChatHooker : AppHooker {
                                     ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = resolveInlineFenceClassLoader(chain.thisObject, context)
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, true, false)
+                                    tryRun(context, classLoader, true, false, false)
                                 }
                             }
-                            chain.proceed()
+                            try {
+                                chain.proceed()
+                            } finally {
+                                if (gate.isInstalled) {
+                                    unhookStartupHandles()
+                                }
+                            }
                         }
                     registerStartupHandle(handle)
                 }.onFailure {
@@ -663,7 +669,7 @@ internal class WeChatHooker : AppHooker {
                                     ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = delegate?.javaClass?.classLoader ?: context?.classLoader
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, true, false)
+                                    tryRun(context, classLoader, true, false, true)
                                 }
                             }
                             delegate
@@ -693,10 +699,16 @@ internal class WeChatHooker : AppHooker {
                                 val context = appContext ?: (chain.args.firstOrNull() as? Context)
                                 val classLoader = appLike?.javaClass?.classLoader ?: context?.classLoader
                                 if (context != null && classLoader != null) {
-                                    tryRun(context, classLoader, false, false)
+                                    tryRun(context, classLoader, false, false, false)
                                 }
                             }
-                            chain.proceed()
+                            try {
+                                chain.proceed()
+                            } finally {
+                                if (gate.isInstalled) {
+                                    unhookStartupHandles()
+                                }
+                            }
                         }
                     registerStartupHandle(handle)
                 }.onFailure {
@@ -719,7 +731,7 @@ internal class WeChatHooker : AppHooker {
                         val result = chain.proceed()
                         if (!gate.isInstalled && chain.thisObject is Application) {
                             val app = chain.thisObject as Context
-                            tryRun(app, app.classLoader, false, true)
+                            tryRun(app, app.classLoader, false, true, true)
                         }
                         result
                     }
@@ -740,10 +752,16 @@ internal class WeChatHooker : AppHooker {
                     if (!gate.isInstalled) {
                         val app = chain.args.firstOrNull() as? Application
                         if (app != null) {
-                            tryRun(app, app.classLoader, false, true)
+                            tryRun(app, app.classLoader, false, true, false)
                         }
                     }
-                    chain.proceed()
+                    try {
+                        chain.proceed()
+                    } finally {
+                        if (gate.isInstalled) {
+                            unhookStartupHandles()
+                        }
+                    }
                 }
             registerStartupHandle(handle)
         }.onFailure {
