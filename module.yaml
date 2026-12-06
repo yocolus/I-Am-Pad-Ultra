@@ -3,5 +3,6 @@ id: impad_ultra_zygisk
 name: I'm Pad Ultra (Zygisk)
 summary: Android Zygisk 与 LSPosed 双模式平板协同登录模块，保留原生手机排版与真实硬件标识
 description: README.md
+icon: assets/logo.png
 release:
   assetPattern: "impad.ultra-zygisk-*.zip"

@@ -5,7 +5,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Back blue horizontal Pad carved cleanly around the front phone's 3.25dp transparent moat -->
+    <!-- Back ice-blue horizontal Pad carved cleanly around the front phone's 3.25dp moat -->
     <path android:pathData="M45.5,28 H74.5 A9,9 0 0,1 83.5,37 V53.5 A9,9 0 0,1 74.5,62.5 H56.75 V45 A11.75,11.75 0 0,0 45,33.25 H37.32 A9,9 0 0,1 45.5,28 Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -14,8 +14,8 @@
                 android:startX="36.5"
                 android:startY="28"
                 android:type="linear">
-                <item android:color="#FF60A5FA" android:offset="0" />
-                <item android:color="#FF2563EB" android:offset="1" />
+                <item android:color="#FFDBEAFE" android:offset="0" />
+                <item android:color="#FFBFDBFE" android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
@@ -29,23 +29,23 @@
                 android:startY="36.5"
                 android:type="linear">
                 <item android:color="#FFFFFFFF" android:offset="0" />
-                <item android:color="#FFE2E8F0" android:offset="1" />
+                <item android:color="#FFF1F5F9" android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
     <!-- Question mark on Phone -->
     <path
         android:pathData="M34.2,51.8 A5,5 0 1,1 42,56 C40.2,57.3 39,58.5 39,60.6"
-        android:strokeColor="#FF0F172A"
+        android:strokeColor="#FF1D4ED8"
         android:strokeLineCap="round"
         android:strokeWidth="3.8" />
     <path
-        android:fillColor="#FF0F172A"
+        android:fillColor="#FF1D4ED8"
         android:pathData="M39,64.4 A2.4,2.4 0 1,0 39,69.2 A2.4,2.4 0 1,0 39,64.4 Z" />
     <!-- Checkmark on Pad -->
     <path
         android:pathData="M62.6,45.7 L67.6,50.7 L77.6,40.2"
-        android:strokeColor="#FFFFFFFF"
+        android:strokeColor="#FF1D4ED8"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:strokeWidth="4.0" />

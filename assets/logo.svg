@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="16 16 76 76" width="512" height="512">
+  <defs>
+    <clipPath id="squircle">
+      <rect x="16" y="16" width="76" height="76" rx="18" ry="18"/>
+    </clipPath>
+    <linearGradient id="brandBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="brandPad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DBEAFE"/>
+      <stop offset="100%" stop-color="#BFDBFE"/>
+    </linearGradient>
+    <linearGradient id="brandPhone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect x="16" y="16" width="76" height="76" fill="url(#brandBg)"/>
+    <path d="M45.5 28 H74.5 A9 9 0 0 1 83.5 37 V53.5 A9 9 0 0 1 74.5 62.5 H56.75 V45 A11.75 11.75 0 0 0 45 33.25 H37.32 A9 9 0 0 1 45.5 28 Z" fill="url(#brandPad)"/>
+    <path d="M33 36.5 H45 A8.5 8.5 0 0 1 53.5 45 V71 A8.5 8.5 0 0 1 45 79.5 H33 A8.5 8.5 0 0 1 24.5 71 V45 A8.5 8.5 0 0 1 33 36.5 Z" fill="url(#brandPhone)"/>
+    <path d="M34.2 51.8 A5 5 0 1 1 42 56 C40.2 57.3 39 58.5 39 60.6" fill="none" stroke="#1D4ED8" stroke-width="3.8" stroke-linecap="round"/>
+    <circle cx="39" cy="66.8" r="2.4" fill="#1D4ED8"/>
+    <path d="M62.6 45.7 L67.6 50.7 L77.6 40.2" fill="none" stroke="#1D4ED8" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

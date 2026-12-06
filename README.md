@@ -1,6 +1,10 @@
-简体中文 | [English](https://github.com/yocolus/I-Am-Pad-Ultra/blob/master/README_EN.md)
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/yocolus/I-Am-Pad-Ultra/master/assets/logo.png" width="88" height="88" alt="I'm Pad Ultra" />
 
 # I'm Pad Ultra
+
+简体中文 | [English](https://github.com/yocolus/I-Am-Pad-Ultra/blob/master/README_EN.md)
 
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)
 ![Android API](https://img.shields.io/badge/API-27%2B-brightgreen.svg)
@@ -8,6 +12,8 @@
 [![Release](https://img.shields.io/github/v/release/yocolus/I-Am-Pad-Ultra?label=Release)](https://github.com/yocolus/I-Am-Pad-Ultra/releases/latest)
 
 面向 Android 的 Zygisk 与 LSPosed 双模式平板协同登录模块，在手机上启用多应用平板端同时在线，同时保留手机原生界面排版与真实硬件标识。
+
+</div>
 
 ---
 

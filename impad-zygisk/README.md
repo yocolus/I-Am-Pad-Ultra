@@ -1,3 +1,5 @@
+<img src="../assets/logo.png" width="56" height="56" alt="I'm Pad Ultra" />
+
 # I'm Pad Ultra — Zygisk 模块
 
 `io.github.ezta23x.impadultra` 的 Zygisk 原生注入实现，无需安装 LSPosed 框架即可运行全部 13 款已收录应用、自动识别的企微私有化/专属钉钉定制端及对应多开分身的平板协同登录逻辑。
