@@ -18,20 +18,18 @@
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:strokeWidth="3.8" />
-    <!-- Question mark on Phone -->
+    <!-- Checkmark on Phone -->
     <path
-        android:pathData="M34.2,51.8 A5,5 0 1,1 42,56 C40.2,57.3 39,58.5 39,60.6"
-        android:strokeColor="#FF000000"
-        android:strokeLineCap="round"
-        android:strokeWidth="3.6" />
-    <path
-        android:fillColor="#FF000000"
-        android:pathData="M39,64.4 A2.4,2.4 0 1,0 39,69.2 A2.4,2.4 0 1,0 39,64.4 Z" />
-    <!-- Checkmark on Pad -->
-    <path
-        android:pathData="M62.6,45.7 L67.6,50.7 L77.6,40.2"
+        android:pathData="M31.2,58.6 L36.6,64.0 L47.2,52.8"
         android:strokeColor="#FF000000"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:strokeWidth="4.0" />
+    <!-- Expand arrow on Pad -->
+    <path
+        android:pathData="M63.8,51.6 L76.4,39.0 M68.0,39.0 L76.4,39.0 L76.4,47.4"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.8" />
 </vector>
