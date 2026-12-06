@@ -20,6 +20,7 @@ function extractInlineScript() {
 }
 
 function makeFakeElement(tagName, id = "") {
+  let _innerHTML = "";
   const el = {
     tagName,
     id,
@@ -28,7 +29,13 @@ function makeFakeElement(tagName, id = "") {
     checked: false,
     disabled: false,
     textContent: "",
-    innerHTML: "",
+    get innerHTML() {
+      return _innerHTML;
+    },
+    set innerHTML(val) {
+      _innerHTML = String(val);
+      el.children.length = 0;
+    },
     className: "",
     style: {},
     children: [],
@@ -81,7 +88,7 @@ function makeFakeElement(tagName, id = "") {
   return el;
 }
 
-async function createWebUiSandbox(ksuConfig = null) {
+async function createWebUiSandbox(ksuConfig = null, extraGlobals = {}) {
   const elements = new Map();
   for (const id of [
     "status-text",
@@ -90,6 +97,8 @@ async function createWebUiSandbox(ksuConfig = null) {
     "diag-text",
     "search-input",
     "sections-root",
+    "btn-select-all",
+    "btn-clear",
     "btn-save",
     "btn-diag",
     "btn-diag-log",
@@ -139,6 +148,7 @@ async function createWebUiSandbox(ksuConfig = null) {
     addEventListener(evt, fn) {
       windowListeners[evt] = fn;
     },
+    ...extraGlobals,
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
@@ -157,9 +167,12 @@ async function createWebUiSandbox(ksuConfig = null) {
     evalExpr(expr) {
       return vm.runInContext(expr, ctx);
     },
-    async reloadWithKsu(nextKsu) {
+    async reloadWithKsu(nextKsu, { waitEnrich = true } = {}) {
       sandbox.ksu = nextKsu;
       await ctx.loadConfig();
+      if (waitEnrich) {
+        await vm.runInContext("bgEnrichPromise", ctx);
+      }
     },
     triggerVisibility(state) {
       fakeDocument.visibilityState = state;
@@ -185,6 +198,8 @@ async function createWebUiSandbox(ksuConfig = null) {
           userMetaEntries: [...userMetaMap.entries()],
           enumeratedUsers: [...enumeratedUsers],
           allUsersEnumerated,
+          initialLoading,
+          bgEnrichInFlight,
         })`,
         ctx
       ));
@@ -251,7 +266,8 @@ test("listPackages fallback preserves User 999 entries without mis-pruning", asy
   await ui.reloadWithKsu({
     exec(cmd, _opts, cbName) {
       execCalls.push(cmd);
-      if (cmd.includes("__FOUND__")) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        // Scope read succeeds, but shell package scan returns empty so listPackages fallback activates.
         ui.ctx[cbName](
           0,
           [
@@ -260,11 +276,13 @@ test("listPackages fallback preserves User 999 entries without mis-pruning", asy
             "# @diag_log=1",
             "com.tencent.mm@0",
             "com.tencent.mm@999",
+            "__SCOPE_END__",
+            "__USER__:0",
+            "__SYS__",
           ].join("\n"),
           ""
         );
       } else {
-        // Simulate ksu.exec failure on pm package scan so fallback runs.
         ui.ctx[cbName](1, "", "exec denied");
       }
     },
@@ -291,7 +309,7 @@ test("auto-prune removes uninstalled app while preserving diag_log directive and
 
   await ui.reloadWithKsu({
     exec(cmd, _opts, cbName) {
-      if (cmd.includes("__FOUND__")) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
         ui.ctx[cbName](
           0,
           [
@@ -302,28 +320,29 @@ test("auto-prune removes uninstalled app while preserving diag_log directive and
             "com.tencent.mobileqq@0",
             "com.alibaba.android.rimet@0",
             "com.removed.app@0",
-          ].join("\n"),
-          ""
-        );
-      } else if (cmd.includes("__USER__")) {
-        ui.ctx[cbName](
-          0,
-          [
+            "__SCOPE_END__",
             "__USERMETA__:0:主空间",
             "__USER__:0",
             "package:com.tencent.mm",
             "package:com.tencent.mobileqq",
             "package:com.alibaba.android.rimet",
             "__SYS__",
-            "__STATE__:com.tencent.mm@0:1:1",
-            "__STATE__:com.tencent.mobileqq@0:0:0",
-            "__STATE__:com.alibaba.android.rimet@0:1:0",
           ].join("\n"),
           ""
         );
       } else if (cmd.includes("PRUNED_OK")) {
         prunedCmd = cmd;
         ui.ctx[cbName](0, "PRUNED_OK\n", "");
+      } else if (cmd.includes("PS_SNAP")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__STATE__:com.tencent.mm@0:1:1",
+            "__STATE__:com.tencent.mobileqq@0:0:0",
+            "__STATE__:com.alibaba.android.rimet@0:1:0",
+          ].join("\n"),
+          ""
+        );
       } else {
         ui.ctx[cbName](0, "", "");
       }
@@ -371,19 +390,19 @@ test("listPackages fallback still probes runtime state badges when pm scan fails
   await ui.reloadWithKsu({
     exec(cmd, _opts, cbName) {
       execCalls.push(cmd);
-      if (cmd.includes("__FOUND__")) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
         ui.ctx[cbName](
           0,
           [
             "__FOUND__:/data/adb/impad_ultra_scope.conf",
             "# I'm Pad Ultra Zygisk scope",
             "com.tencent.mm@0",
+            "__SCOPE_END__",
+            "__USER__:0",
+            "__SYS__",
           ].join("\n"),
           ""
         );
-      } else if (cmd.includes("__USER__")) {
-        // Simulate pm list packages scan failing so listPackages fallback activates.
-        ui.ctx[cbName](1, "", "pm denied");
       } else if (cmd.includes("PS_SNAP")) {
         ui.ctx[cbName](0, "__STATE__:com.tencent.mm@0:1:1\n", "");
       } else {
@@ -414,31 +433,26 @@ test("visibilitychange auto-refreshes runtime badges without clobbering unsaved 
 
   await ui.reloadWithKsu({
     exec(cmd, _opts, cbName) {
-      if (cmd.includes("__FOUND__")) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
         ui.ctx[cbName](
           0,
           [
             "__FOUND__:/data/adb/impad_ultra_scope.conf",
             "# I'm Pad Ultra Zygisk scope",
             "com.tencent.mm@0",
-          ].join("\n"),
-          ""
-        );
-      } else if (cmd.includes("__USER__")) {
-        ui.ctx[cbName](
-          0,
-          [
+            "__SCOPE_END__",
             "__USERMETA__:0:主空间",
             "__USER__:0",
             "package:com.tencent.mm",
             "package:com.tencent.mobileqq",
             "__SYS__",
-            stateOutput.trim(),
           ].join("\n"),
           ""
         );
       } else if (cmd.includes("PS_SNAP")) {
-        probeCmds.push(cmd);
+        if (!cmd.includes("dumpsys package r")) {
+          probeCmds.push(cmd);
+        }
         ui.ctx[cbName](0, stateOutput, "");
       } else {
         ui.ctx[cbName](0, "", "");
@@ -497,7 +511,7 @@ test("classifyKnown respects package boundaries and auto-prune preserves @all an
   let prunedCmd = "";
   await ui.reloadWithKsu({
     exec(cmd, _opts, cbName) {
-      if (cmd.includes("__FOUND__")) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
         ui.ctx[cbName](
           0,
           [
@@ -505,13 +519,7 @@ test("classifyKnown respects package boundaries and auto-prune preserves @all an
             "# I'm Pad Ultra Zygisk scope",
             "com.tencent.mm@all",
             "com.removed.app@0",
-          ].join("\n"),
-          ""
-        );
-      } else if (cmd.includes("__USER__")) {
-        ui.ctx[cbName](
-          0,
-          [
+            "__SCOPE_END__",
             "__USERMETA__:0:主空间",
             "__USERMETA__:999:分身",
             "__USER__:0",
@@ -550,13 +558,29 @@ test("classifyKnown respects package boundaries and auto-prune preserves @all an
 
 test("auto-discovers custom WeWork and DingTalk clients via __SIG__ lines", async () => {
   const ui = await createWebUiSandbox();
+  let phase1Cmd = "";
   let scanCmd = "";
   let savedCmd = "";
   await ui.reloadWithKsu({
     exec(cmd, _opts, cbName) {
-      if (cmd.includes("__FOUND__")) {
-        ui.ctx[cbName](0, "__FOUND__:/data/adb/impad_ultra_scope.conf\n# I'm Pad Ultra Zygisk scope\n", "");
-      } else if (cmd.includes("__USER__")) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        phase1Cmd = cmd;
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "__SCOPE_END__",
+            "__USERMETA__:0:主空间",
+            "__USER__:0",
+            "package:com.sinopec.wecom",
+            "package:com.tencent.weworklocal",
+            "package:com.custom.ding",
+            "__SYS__",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("dumpsys package r")) {
         scanCmd = cmd;
         ui.ctx[cbName](
           0,
@@ -565,12 +589,6 @@ test("auto-discovers custom WeWork and DingTalk clients via __SIG__ lines", asyn
             "__SIG__:wework:com.tencent.weworklocal",
             "__SIG__:dingtalk:com.custom.ding",
             "__SIG__:wework:invalid_pkg",
-            "__USERMETA__:0:主空间",
-            "__USER__:0",
-            "package:com.sinopec.wecom",
-            "package:com.tencent.weworklocal",
-            "package:com.custom.ding",
-            "__SYS__",
           ].join("\n"),
           ""
         );
@@ -605,6 +623,15 @@ test("auto-discovers custom WeWork and DingTalk clients via __SIG__ lines", asyn
   );
   assert.equal(ui.ctx.classifyKnown("com.tencent.weworklocal").kind, "official");
   assert.equal(ui.ctx.classifyKnown("invalid_pkg"), null);
+  assert.equal(phase1Cmd.includes("dumpsys package r"), false, "Phase 1 must not block on dumpsys package r");
+  assert.ok(
+    phase1Cmd.indexOf("cmd user list") < phase1Cmd.indexOf("pm list users"),
+    "Phase 1 should prefer faster cmd user list before pm list users"
+  );
+  assert.ok(
+    phase1Cmd.indexOf("cmd package list packages") < phase1Cmd.indexOf("pm list packages"),
+    "Phase 1 should prefer faster cmd package list packages before pm list packages"
+  );
   assert.ok(
     scanCmd.includes("com\\.tencent\\.wework(local)?\\."),
     "dumpsys probe should match both com.tencent.wework and com.tencent.weworklocal activities"
@@ -619,4 +646,245 @@ test("auto-discovers custom WeWork and DingTalk clients via __SIG__ lines", asyn
   assert.ok(savedCmd.includes("'com.sinopec.wecom@0'"));
   assert.ok(savedCmd.includes("'com.custom.ding@0'"));
   assert.ok(!savedCmd.includes("detect_entry()"), "detected custom apps should save directly without detect_entry");
+});
+
+test("progressive two-phase loading shows skeleton during Phase 1 and keeps user edits during Phase 2", async () => {
+  const ui = await createWebUiSandbox();
+  let resolvePhase1;
+  let resolvePhase2;
+
+  const mockKsu = {
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        resolvePhase1 = () => {
+          ui.ctx[cbName](
+            0,
+            [
+              "__FOUND__:/data/adb/impad_ultra_scope.conf",
+              "# I'm Pad Ultra Zygisk scope",
+              "com.tencent.mm@0",
+              "__SCOPE_END__",
+              "__USERMETA__:0:主空间",
+              "__USER__:0",
+              "package:com.tencent.mm",
+              "package:com.tencent.mobileqq",
+              "package:com.sinopec.wecom",
+              "__SYS__",
+            ].join("\n"),
+            ""
+          );
+        };
+      } else if (cmd.includes("dumpsys package r")) {
+        resolvePhase2 = () => {
+          ui.ctx[cbName](
+            0,
+            [
+              "__SIG__:wework:com.sinopec.wecom",
+              "__STATE__:com.tencent.mm@0:1:1",
+            ].join("\n"),
+            ""
+          );
+        };
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo(rawPkgs) {
+      const pkgs = JSON.parse(rawPkgs);
+      const map = {
+        "com.tencent.mm": "微信",
+        "com.tencent.mobileqq": "QQ",
+        "com.sinopec.wecom": "石化通",
+      };
+      return JSON.stringify(pkgs.map((p) => ({ packageName: p, appLabel: map[p] || p })));
+    },
+  };
+
+  const loadPromise = ui.reloadWithKsu(mockKsu, { waitEnrich: false });
+  await new Promise((r) => setTimeout(r, 5));
+
+  // During Phase 1: skeleton UI & disabled save button
+  assert.equal(ui.getState().initialLoading, true);
+  assert.equal(ui.elements.get("btn-save").disabled, true);
+  assert.equal(ui.elements.get("btn-save").textContent, "加载中...");
+  assert.ok(ui.elements.get("sections-root").children.length >= 2, "skeleton panel + card should render during Phase 1");
+
+  // Complete Phase 1 while holding Phase 2
+  resolvePhase1();
+  await loadPromise;
+
+  const afterPhase1 = ui.getState();
+  assert.equal(afterPhase1.initialLoading, false);
+  assert.equal(afterPhase1.bgEnrichInFlight, true);
+  assert.equal(ui.elements.get("btn-save").disabled, false);
+  assert.ok(afterPhase1.compatItems.some((i) => i.key === "com.tencent.mobileqq@0"));
+  assert.ok(ui.elements.get("status-text").textContent.includes("检测状态中"));
+
+  // User toggles QQ during Phase 2 before background enrichment completes
+  ui.evalExpr(`
+    selectedSet.add("com.tencent.mobileqq@0");
+    updateStatus();
+  `);
+  assert.equal(ui.ctx.isDirty(), true);
+
+  // Complete Phase 2
+  resolvePhase2();
+  await ui.evalExpr("bgEnrichPromise");
+
+  const afterPhase2 = ui.getState();
+  assert.equal(afterPhase2.bgEnrichInFlight, false);
+  assert.ok(afterPhase2.selectedSet.includes("com.tencent.mobileqq@0"), "unsaved selection must survive Phase 2 merge");
+  assert.equal(ui.ctx.isDirty(), true);
+  const byKey = new Map(afterPhase2.compatItems.map((i) => [i.key, i]));
+  assert.deepEqual(byKey.get("com.tencent.mm@0").badges.map((b) => b.text), ["运行中", "已缓存"]);
+  assert.deepEqual(byKey.get("com.sinopec.wecom@0").badges.map((b) => b.text), ["企微定制"]);
+});
+
+test("saveConfig during pending Phase 2 prevents stale runtime badges from resurrecting", async () => {
+  const ui = await createWebUiSandbox();
+  let resolvePhase2;
+
+  await ui.reloadWithKsu(
+    {
+      exec(cmd, _opts, cbName) {
+        if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+          ui.ctx[cbName](
+            0,
+            [
+              "__FOUND__:/data/adb/impad_ultra_scope.conf",
+              "# I'm Pad Ultra Zygisk scope",
+              "com.tencent.mm@0",
+              "com.tencent.mobileqq@0",
+              "__SCOPE_END__",
+              "__USERMETA__:0:主空间",
+              "__USER__:0",
+              "package:com.tencent.mm",
+              "package:com.tencent.mobileqq",
+              "__SYS__",
+            ].join("\n"),
+            ""
+          );
+        } else if (cmd.includes("dumpsys package r")) {
+          resolvePhase2 = () => {
+            ui.ctx[cbName](
+              0,
+              [
+                "__STATE__:com.tencent.mm@0:1:1",
+                "__STATE__:com.tencent.mobileqq@0:1:0",
+              ].join("\n"),
+              ""
+            );
+          };
+        } else if (cmd.includes("printf \"OK:%d")) {
+          ui.ctx[cbName](0, "OK:1\n", "");
+        } else {
+          ui.ctx[cbName](0, "", "");
+        }
+      },
+      getPackagesInfo() {
+        return JSON.stringify([
+          { packageName: "com.tencent.mm", appLabel: "微信" },
+          { packageName: "com.tencent.mobileqq", appLabel: "QQ" },
+        ]);
+      },
+    },
+    { waitEnrich: false }
+  );
+
+  // User unchecks WeChat and saves while old Phase 2 probe is still in-flight
+  ui.evalExpr(`selectedSet.delete("com.tencent.mm@0");`);
+  await ui.ctx.saveConfig();
+
+  resolvePhase2();
+  await ui.evalExpr("bgEnrichPromise");
+
+  const st = ui.getState();
+  assert.equal(st.savedBaselineSet.includes("com.tencent.mm@0"), false);
+  const stateMapKeys = st.runtimeStateEntries.map(([k]) => k);
+  assert.equal(stateMapKeys.includes("com.tencent.mm@0"), false);
+  assert.equal(stateMapKeys.includes("com.tencent.mobileqq@0"), false);
+});
+
+test("promotes system-partition custom WeWork client in Phase 2 and hits localStorage label cache in Phase 1", async () => {
+  const store = new Map();
+  store.set(
+    "impad_pkg_labels_v1",
+    JSON.stringify({ "com.cached.other": "缓存应用名" })
+  );
+  const fakeLocalStorage = {
+    getItem(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(k, v) {
+      store.set(k, String(v));
+    },
+  };
+
+  const ui = await createWebUiSandbox(null, { localStorage: fakeLocalStorage });
+  const queriedLabelBatches = [];
+  let resolvePhase2;
+
+  await ui.reloadWithKsu(
+    {
+      exec(cmd, _opts, cbName) {
+        if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+          ui.ctx[cbName](
+            0,
+            [
+              "__FOUND__:/data/adb/impad_ultra_scope.conf",
+              "# I'm Pad Ultra Zygisk scope",
+              "__SCOPE_END__",
+              "__USERMETA__:0:主空间",
+              "__USER__:0",
+              "package:com.tencent.mm",
+              "package:com.cached.other",
+              "__SYS__",
+              "package:com.corp.syswecom",
+              "package:com.android.settings",
+            ].join("\n"),
+            ""
+          );
+        } else if (cmd.includes("dumpsys package r")) {
+          resolvePhase2 = () => {
+            ui.ctx[cbName](0, "__SIG__:wework:com.corp.syswecom\n", "");
+          };
+        } else {
+          ui.ctx[cbName](0, "", "");
+        }
+      },
+      getPackagesInfo(rawPkgs) {
+        const pkgs = JSON.parse(rawPkgs);
+        queriedLabelBatches.push(pkgs);
+        const labels = {
+          "com.tencent.mm": "微信",
+          "com.cached.other": "缓存应用名",
+          "com.corp.syswecom": "系统企微定制",
+        };
+        return JSON.stringify(pkgs.map((p) => ({ packageName: p, appLabel: labels[p] || p })));
+      },
+    },
+    { waitEnrich: false }
+  );
+
+  const phase1St = ui.getState();
+  const cachedOther = phase1St.otherItems.find((i) => i.pkg === "com.cached.other");
+  assert.equal(cachedOther?.name, "缓存应用名", "Phase 1 should immediately display cached non-priority label");
+  assert.ok(
+    !phase1St.compatItems.some((i) => i.pkg === "com.corp.syswecom"),
+    "unknown system package should wait for Phase 2 promotion"
+  );
+
+  resolvePhase2();
+  await ui.evalExpr("bgEnrichPromise");
+  const phase2St = ui.getState();
+  const sysWecom = phase2St.compatItems.find((i) => i.key === "com.corp.syswecom@0");
+  assert.ok(sysWecom, "Phase 2 __SIG__ match should promote system app into compatItems");
+  assert.equal(sysWecom.name, "系统企微定制");
+  assert.deepEqual(sysWecom.badges.map((b) => b.text), ["企微定制"]);
+  assert.equal(
+    phase2St.otherItems.some((i) => i.pkg === "com.android.settings"),
+    false,
+    "unrelated system packages must stay excluded"
+  );
+  assert.ok(queriedLabelBatches.some((b) => b.includes("com.corp.syswecom")));
 });
