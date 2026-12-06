@@ -494,6 +494,9 @@ test("visibilitychange auto-refreshes runtime badges without clobbering unsaved 
   assert.equal(ui.ctx.isDirty(), true);
   assert.equal(probeCmds.length, 1);
   assert.ok(probeCmds[0].includes("PS_SNAP"));
+  assert.ok(probeCmds[0].includes("-w"));
+  assert.ok(probeCmds[0].includes("PS_OK=0"));
+  assert.ok(probeCmds[0].includes('"$PS_OK" -eq 0'));
   assert.ok(probeCmds[0].includes("set -f"));
   assert.ok(probeCmds[0].includes("set +f"));
   assert.ok(probeCmds[0].includes("/system/bin/ps"));
@@ -740,7 +743,7 @@ test("progressive two-phase loading shows skeleton during Phase 1 and keeps user
   assert.deepEqual(byKey.get("com.sinopec.wecom@0").badges.map((b) => b.text), ["企微定制"]);
 });
 
-test("saveConfig during pending Phase 2 prevents stale runtime badges from resurrecting", async () => {
+test("saveConfig during pending Phase 2 discards stale badges and forces fresh state for remaining apps", async () => {
   const ui = await createWebUiSandbox();
   let resolvePhase2;
 
@@ -770,11 +773,14 @@ test("saveConfig during pending Phase 2 prevents stale runtime badges from resur
               0,
               [
                 "__STATE__:com.tencent.mm@0:1:1",
-                "__STATE__:com.tencent.mobileqq@0:1:0",
+                "__STATE__:com.tencent.mobileqq@0:0:0",
               ].join("\n"),
               ""
             );
           };
+        } else if (cmd.includes("PS_SNAP")) {
+          // Forced refresh triggered by saveConfig probes the remaining enabled QQ app
+          ui.ctx[cbName](0, "__STATE__:com.tencent.mobileqq@0:1:0\n", "");
         } else if (cmd.includes("printf \"OK:%d")) {
           ui.ctx[cbName](0, "OK:1\n", "");
         } else {
@@ -797,12 +803,19 @@ test("saveConfig during pending Phase 2 prevents stale runtime badges from resur
 
   resolvePhase2();
   await ui.evalExpr("bgEnrichPromise");
+  await new Promise((r) => setTimeout(r, 15));
 
   const st = ui.getState();
   assert.equal(st.savedBaselineSet.includes("com.tencent.mm@0"), false);
-  const stateMapKeys = st.runtimeStateEntries.map(([k]) => k);
-  assert.equal(stateMapKeys.includes("com.tencent.mm@0"), false);
-  assert.equal(stateMapKeys.includes("com.tencent.mobileqq@0"), false);
+  const stateMap = new Map(st.runtimeStateEntries);
+  assert.equal(stateMap.has("com.tencent.mm@0"), false, "unchecked app must not resurrect from stale Phase 2");
+  assert.deepEqual(
+    stateMap.get("com.tencent.mobileqq@0"),
+    { running: true, cached: false },
+    "remaining enabled app must retain fresh state probed on save"
+  );
+  const qqItem = st.compatItems.find((i) => i.key === "com.tencent.mobileqq@0");
+  assert.deepEqual(qqItem.badges.map((b) => b.text), ["运行中"]);
 });
 
 test("promotes system-partition custom WeWork client in Phase 2 and hits localStorage label cache in Phase 1", async () => {
@@ -887,4 +900,191 @@ test("promotes system-partition custom WeWork client in Phase 2 and hits localSt
     "unrelated system packages must stay excluded"
   );
   assert.ok(queriedLabelBatches.some((b) => b.includes("com.corp.syswecom")));
+});
+
+test("in-flight visibilitychange refresh raced by saveConfig discards stale state and runs queued force refresh", async () => {
+  const ui = await createWebUiSandbox();
+  let resolveStaleRefresh;
+  let refreshCallCount = 0;
+
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "com.tencent.mm@0",
+            "com.tencent.mobileqq@0",
+            "__SCOPE_END__",
+            "__USERMETA__:0:主空间",
+            "__USER__:0",
+            "package:com.tencent.mm",
+            "package:com.tencent.mobileqq",
+            "__SYS__",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("dumpsys package r")) {
+        ui.ctx[cbName](0, "__STATE__:com.tencent.mm@0:0:0\n", "");
+      } else if (cmd.includes("PS_SNAP")) {
+        refreshCallCount++;
+        if (refreshCallCount === 1) {
+          resolveStaleRefresh = () => {
+            ui.ctx[cbName](
+              0,
+              [
+                "__STATE__:com.tencent.mm@0:1:1",
+                "__STATE__:com.tencent.mobileqq@0:0:0",
+              ].join("\n"),
+              ""
+            );
+          };
+        } else {
+          ui.ctx[cbName](0, "__STATE__:com.tencent.mobileqq@0:1:0\n", "");
+        }
+      } else if (cmd.includes("printf \"OK:%d")) {
+        ui.ctx[cbName](0, "OK:1\n", "");
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([
+        { packageName: "com.tencent.mm", appLabel: "微信" },
+        { packageName: "com.tencent.mobileqq", appLabel: "QQ" },
+      ]);
+    },
+  });
+
+  ui.evalExpr("lastStateRefreshAt = 0;");
+  ui.triggerVisibility("visible");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(refreshCallCount, 1);
+
+  // User unchecks WeChat and saves while visibilitychange probe is still pending
+  ui.evalExpr(`selectedSet.delete("com.tencent.mm@0");`);
+  await ui.ctx.saveConfig();
+
+  resolveStaleRefresh();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(refreshCallCount, 2, "queued forced refresh should execute after stale in-flight refresh finishes");
+  const stateMap = new Map(ui.getState().runtimeStateEntries);
+  assert.equal(stateMap.has("com.tencent.mm@0"), false, "stale visibilitychange result must not resurrect unchecked app");
+  assert.deepEqual(stateMap.get("com.tencent.mobileqq@0"), { running: true, cached: false });
+});
+
+test("fresh 24h localStorage label cache skips re-querying cached apps and immediately persists new priority labels", async () => {
+  const store = new Map();
+  store.set(
+    "impad_pkg_labels_v1",
+    JSON.stringify({
+      ts: Date.now() - 60_000,
+      labels: {
+        "com.tencent.mm": "微信",
+        "com.cached.other": "缓存应用名",
+      },
+    })
+  );
+  const fakeLocalStorage = {
+    getItem(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(k, v) {
+      store.set(k, String(v));
+    },
+  };
+
+  const ui = await createWebUiSandbox(null, { localStorage: fakeLocalStorage });
+  const queriedPkgs = [];
+  let resolvePhase2;
+
+  await ui.reloadWithKsu(
+    {
+      exec(cmd, _opts, cbName) {
+        if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+          ui.ctx[cbName](
+            0,
+            [
+              "__FOUND__:/data/adb/impad_ultra_scope.conf",
+              "# I'm Pad Ultra Zygisk scope",
+              "__SCOPE_END__",
+              "__USERMETA__:0:主空间",
+              "__USER__:0",
+              "package:com.tencent.mm",
+              "package:com.tencent.tim",
+              "package:com.cached.other",
+              "package:com.new.other",
+              "__SYS__",
+            ].join("\n"),
+            ""
+          );
+        } else if (cmd.includes("dumpsys package r")) {
+          resolvePhase2 = () => ui.ctx[cbName](0, "", "");
+        } else {
+          ui.ctx[cbName](0, "", "");
+        }
+      },
+      getPackagesInfo(rawPkgs) {
+        const pkgs = JSON.parse(rawPkgs);
+        queriedPkgs.push(...pkgs);
+        const labels = {
+          "com.tencent.tim": "TIM",
+          "com.new.other": "新安装应用",
+        };
+        return JSON.stringify(pkgs.map((p) => ({ packageName: p, appLabel: labels[p] || p })));
+      },
+    },
+    { waitEnrich: false }
+  );
+
+  // Immediately after Phase 1 (before Phase 2 finishes), priority missing label ("com.tencent.tim") must already be saved!
+  const persistedPhase1 = JSON.parse(store.get("impad_pkg_labels_v1"));
+  assert.equal(persistedPhase1.labels["com.tencent.tim"], "TIM");
+  assert.equal(persistedPhase1.labels["com.cached.other"], "缓存应用名");
+
+  resolvePhase2();
+  await ui.evalExpr("bgEnrichPromise");
+
+  assert.equal(queriedPkgs.includes("com.tencent.mm"), false, "fresh cached priority app should not be re-queried");
+  assert.equal(queriedPkgs.includes("com.cached.other"), false, "fresh cached non-priority app should not be re-queried");
+  assert.equal(queriedPkgs.includes("com.tencent.tim"), true);
+  assert.equal(queriedPkgs.includes("com.new.other"), true);
+
+  const persistedFinal = JSON.parse(store.get("impad_pkg_labels_v1"));
+  assert.equal(persistedFinal.labels["com.new.other"], "新安装应用");
+});
+
+test("fallback split without __SCOPE_END__ preserves the first __USER__ marker line", async () => {
+  const ui = await createWebUiSandbox();
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        // Deliberately omit __SCOPE_END__ to exercise fallback split
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "com.tencent.mm@10",
+            "__USER__:10",
+            "package:com.tencent.mm",
+            "__SYS__",
+          ].join("\n"),
+          ""
+        );
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([{ packageName: "com.tencent.mm", appLabel: "微信" }]);
+    },
+  });
+
+  const st = ui.getState();
+  assert.ok(st.compatItems.some((i) => i.key === "com.tencent.mm@10"), "first __USER__:10 marker must not be sliced off");
+  assert.equal(st.compatItems.some((i) => i.key === "com.tencent.mm@0"), false);
 });

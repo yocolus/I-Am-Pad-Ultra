@@ -536,6 +536,7 @@
     const SELF_PKG = "io.github.ezta23x.impadultra";
     const DIAG_LOG_DIRECTIVE = "# @diag_log=1";
     const LABEL_CACHE_KEY = "impad_pkg_labels_v1";
+    const LABEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const PKG_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
     const HINT_RE = /^[a-z]+$/;
 
@@ -562,6 +563,7 @@
     let searchQuery = "";
     let callbackSeq = 0;
     let stateRefreshInFlight = false;
+    let pendingStateRefreshForce = false;
     let lastStateRefreshAt = 0;
 
     function isValidPkg(pkg) {
@@ -834,25 +836,39 @@
     }
 
     function loadLabelCache() {
-      const out = new Map();
+      const labels = new Map();
+      let fresh = false;
+      let ts = 0;
       try {
         const ls = typeof localStorage !== "undefined" ? localStorage : window.localStorage;
-        if (!ls || typeof ls.getItem !== "function") return out;
+        if (!ls || typeof ls.getItem !== "function") return { labels, fresh, ts };
         const raw = ls.getItem(LABEL_CACHE_KEY);
-        if (!raw) return out;
+        if (!raw) return { labels, fresh, ts };
         const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
-        for (const [pkg, label] of Object.entries(parsed)) {
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { labels, fresh, ts };
+        }
+        let entriesObj = parsed;
+        if (parsed.labels && typeof parsed.labels === "object" && !Array.isArray(parsed.labels)) {
+          entriesObj = parsed.labels;
+          const rawTs = Number(parsed.ts);
+          const age = Date.now() - rawTs;
+          if (Number.isFinite(rawTs) && rawTs > 0 && age >= 0 && age < LABEL_CACHE_TTL_MS) {
+            fresh = true;
+            ts = rawTs;
+          }
+        }
+        for (const [pkg, label] of Object.entries(entriesObj)) {
           if (isValidPkg(pkg) && typeof label === "string") {
             const trimmed = label.trim();
-            if (trimmed) out.set(pkg, trimmed);
+            if (trimmed) labels.set(pkg, trimmed);
           }
         }
       } catch (_) {}
-      return out;
+      return { labels, fresh, ts };
     }
 
-    function saveLabelCache(labelMap, activePkgSet = null) {
+    function saveLabelCache(labelMap, activePkgSet = null, ts = Date.now()) {
       try {
         const ls = typeof localStorage !== "undefined" ? localStorage : window.localStorage;
         if (!ls || typeof ls.setItem !== "function") return;
@@ -863,7 +879,7 @@
           const trimmed = label.trim();
           if (trimmed) obj[pkg] = trimmed;
         }
-        ls.setItem(LABEL_CACHE_KEY, JSON.stringify(obj));
+        ls.setItem(LABEL_CACHE_KEY, JSON.stringify({ ts, labels: obj }));
       } catch (_) {}
     }
 
@@ -887,7 +903,7 @@
       }
     }
 
-    async function queryPackageLabelsAsync(pkgs, gen, activePkgSet, mergedLabels) {
+    async function queryPackageLabelsAsync(pkgs, gen, activePkgSet, mergedLabels, preserveTs = 0) {
       if (
         !window.ksu ||
         typeof window.ksu.getPackagesInfo !== "function" ||
@@ -898,6 +914,7 @@
       }
       const chunkSize = 40;
       let anyChanged = false;
+      let wroteAny = false;
       for (let i = 0; i < pkgs.length; i += chunkSize) {
         await new Promise((r) => setTimeout(r, 0));
         if (gen !== loadGeneration) return false;
@@ -915,10 +932,12 @@
               anyChanged = true;
             }
           }
+          saveLabelCache(mergedLabels, activePkgSet, preserveTs || 0);
+          wroteAny = true;
         }
       }
-      if (gen === loadGeneration) {
-        saveLabelCache(mergedLabels, activePkgSet);
+      if (gen === loadGeneration && (!preserveTs || wroteAny)) {
+        saveLabelCache(mergedLabels, activePkgSet, preserveTs || Date.now());
       }
       return anyChanged;
     }
@@ -944,13 +963,15 @@
     function buildStateProbeShellLines(stateTargets) {
       if (!stateTargets || stateTargets.length === 0) return [];
       return [
-        'PS_SNAP=$(/system/bin/ps -A -o UID,NAME 2>/dev/null || /system/bin/toybox ps -A -o UID,NAME 2>/dev/null || true)',
+        'PS_SNAP=$(/system/bin/ps -A -w -o UID,NAME 2>/dev/null || /system/bin/toybox ps -A -w -o UID,NAME 2>/dev/null || /system/bin/ps -A -o UID,NAME 2>/dev/null || /system/bin/toybox ps -A -o UID,NAME 2>/dev/null || true)',
+        'PS_OK=0',
         'RUNNING_KEYS=" "',
         'set -f',
         'while IFS= read -r ps_line; do',
         '  set -- $ps_line 2>/dev/null || continue',
         '  puid="$1"; pname="$2"',
         '  case "$puid" in ""|*[!0-9]*) continue ;; esac',
+        '  [ -n "$pname" ] && PS_OK=1',
         '  case "$pname" in ""|*:*|*[!A-Za-z0-9_.]*) continue ;; esac',
         '  case "$pname" in *.*)',
         '    RUNNING_KEYS="${RUNNING_KEYS}${pname}@$((puid / 100000)) "',
@@ -974,7 +995,7 @@
         '    case "$RUNNING_KEYS" in',
         '      *" ${st_pkg}@${st_uid} "*) st_run=1 ;;',
         '    esac',
-        '    if [ "$st_run" -eq 0 ]; then',
+        '    if [ "$st_run" -eq 0 ] && [ "$PS_OK" -eq 0 ]; then',
         '      if [ "$st_pids_loaded" -eq 0 ]; then',
         '        st_pids=$(/system/bin/pidof "$st_pkg" 2>/dev/null || pidof "$st_pkg" 2>/dev/null || true)',
         '        st_pids_loaded=1',
@@ -1026,11 +1047,16 @@
       if (
         previewMode ||
         initialLoading ||
-        bgEnrichInFlight ||
-        stateRefreshInFlight ||
+        (!force && bgEnrichInFlight) ||
         !window.ksu ||
         typeof window.ksu.exec !== "function"
       ) {
+        return false;
+      }
+      if (stateRefreshInFlight) {
+        if (force) {
+          pendingStateRefreshForce = true;
+        }
         return false;
       }
       const targets = [...savedBaselineSet].filter((k) => isValidKey(k) && installedMap.has(k));
@@ -1041,15 +1067,18 @@
       if (!force && now - lastStateRefreshAt < 1200) {
         return false;
       }
+      const reqGen = loadGeneration;
+      const reqEpoch = stateEpoch;
       stateRefreshInFlight = true;
       lastStateRefreshAt = now;
       try {
         const nextState = await probeRuntimeStates(targets);
-        if (!nextState) {
+        if (!nextState || reqGen !== loadGeneration || reqEpoch !== stateEpoch) {
           return false;
         }
         let changed = false;
         for (const k of targets) {
+          if (!savedBaselineSet.has(k)) continue;
           const cur = nextState.get(k);
           if (!cur) continue;
           const prev = runtimeStateMap.get(k);
@@ -1065,6 +1094,12 @@
         return changed;
       } finally {
         stateRefreshInFlight = false;
+        if (pendingStateRefreshForce) {
+          pendingStateRefreshForce = false;
+          if (!initialLoading && !previewMode) {
+            refreshRuntimeStates(true);
+          }
+        }
       }
     }
 
@@ -1126,7 +1161,7 @@
     }
 
     function resolvePhase1Labels(uniquePkgs, configuredPkgs) {
-      const labels = loadLabelCache();
+      const { labels, fresh, ts } = loadLabelCache();
       const priorityMissingPkgs = [];
       const deferredUncachedPkgs = [];
       const deferredCachedPkgs = [];
@@ -1136,13 +1171,13 @@
         if (isPriority) {
           if (!labels.has(pkg)) {
             priorityMissingPkgs.push(pkg);
-          } else {
+          } else if (!fresh) {
             deferredCachedPkgs.push(pkg);
           }
         } else {
           if (!labels.has(pkg)) {
             deferredUncachedPkgs.push(pkg);
-          } else {
+          } else if (!fresh) {
             deferredCachedPkgs.push(pkg);
           }
         }
@@ -1153,10 +1188,11 @@
       }
 
       const deferredLabelPkgs = [...deferredUncachedPkgs, ...deferredCachedPkgs];
-      if (deferredLabelPkgs.length === 0) {
-        saveLabelCache(labels, uniquePkgs);
+      if (priorityMissingPkgs.length > 0 || (!fresh && deferredLabelPkgs.length === 0)) {
+        const saveTs = fresh ? ts : (deferredLabelPkgs.length === 0 ? Date.now() : 0);
+        saveLabelCache(labels, uniquePkgs, saveTs);
       }
-      return { labels, deferredLabelPkgs };
+      return { labels, deferredLabelPkgs, cacheTs: fresh ? ts : 0 };
     }
 
     function buildPhase1Packages(pkgLines, configuredPkgs) {
@@ -1221,7 +1257,7 @@
         return null;
       }
 
-      const { labels, deferredLabelPkgs } = resolvePhase1Labels(uniquePkgs, configuredPkgs);
+      const { labels, deferredLabelPkgs, cacheTs } = resolvePhase1Labels(uniquePkgs, configuredPkgs);
       for (const inst of rawInstances) {
         discovered.set(inst.key, {
           pkg: inst.pkg,
@@ -1239,6 +1275,7 @@
         uniquePkgs,
         labels,
         deferredLabelPkgs,
+        cacheTs,
       };
     }
 
@@ -1273,7 +1310,7 @@
 
         if (targetPkgs.length > 0) {
           const discovered = new Map();
-          const { labels, deferredLabelPkgs } = resolvePhase1Labels(uniquePkgs, configuredPkgs);
+          const { labels, deferredLabelPkgs, cacheTs } = resolvePhase1Labels(uniquePkgs, configuredPkgs);
           for (const pkg of targetPkgs) {
             discovered.set(makeKey(pkg, 0), {
               pkg,
@@ -1290,13 +1327,14 @@
             uniquePkgs,
             labels,
             deferredLabelPkgs,
+            cacheTs,
           };
         }
       } catch (_) {}
       return null;
     }
 
-    function runBackgroundEnrichment(gen, deferredLabelPkgs, activePkgSet, seededLabels) {
+    function runBackgroundEnrichment(gen, deferredLabelPkgs, activePkgSet, seededLabels, cacheTs = 0) {
       if (previewMode) {
         bgEnrichInFlight = false;
         bgEnrichPromise = Promise.resolve();
@@ -1377,7 +1415,7 @@
                   }
                 }
               }
-              saveLabelCache(seededLabels, activePkgSet);
+              saveLabelCache(seededLabels, activePkgSet, cacheTs || 0);
             }
 
             if (enrichStateEpoch === stateEpoch) {
@@ -1405,7 +1443,7 @@
 
       if (hasDeferredLabels) {
         tasks.push(
-          queryPackageLabelsAsync(deferredLabelPkgs, gen, activePkgSet, seededLabels).then((changed) => {
+          queryPackageLabelsAsync(deferredLabelPkgs, gen, activePkgSet, seededLabels, cacheTs).then((changed) => {
             if (changed && gen === loadGeneration) {
               rebuildSections();
               renderList();
@@ -1418,6 +1456,15 @@
         if (gen === loadGeneration) {
           bgEnrichInFlight = false;
           updateStatus();
+          if (
+            enrichStateEpoch !== stateEpoch &&
+            !stateRefreshInFlight &&
+            [...savedBaselineSet].some(
+              (k) => isValidKey(k) && installedMap.has(k) && !runtimeStateMap.has(k)
+            )
+          ) {
+            refreshRuntimeStates(true);
+          }
         }
       });
       return bgEnrichPromise;
@@ -1673,6 +1720,7 @@
     async function loadConfig() {
       const gen = ++loadGeneration;
       stateEpoch++;
+      pendingStateRefreshForce = false;
       bgEnrichInFlight = false;
       bgEnrichPromise = Promise.resolve();
       setInitialLoading(true, "正在读取配置与应用列表...");
@@ -1693,15 +1741,15 @@
           useDefault = true;
         } else {
           const allLines = res.stdout.replace(/\r/g, "").split("\n");
-          let splitIdx = allLines.findIndex((l) => l.trim() === "__SCOPE_END__");
-          if (splitIdx < 0) {
-            splitIdx = allLines.findIndex((l) => {
-              const t = l.trim();
-              return t.startsWith("__USERMETA__:") || t.startsWith("__USER__:");
-            });
-          }
+          const scopeEndIdx = allLines.findIndex((l) => l.trim() === "__SCOPE_END__");
+          const splitIdx = scopeEndIdx >= 0
+            ? scopeEndIdx
+            : allLines.findIndex((l) => {
+                const t = l.trim();
+                return t.startsWith("__USERMETA__:") || t.startsWith("__USER__:");
+              });
           const scopeLines = splitIdx >= 0 ? allLines.slice(0, splitIdx) : allLines;
-          pkgLines = splitIdx >= 0 ? allLines.slice(splitIdx + 1) : [];
+          pkgLines = splitIdx >= 0 ? allLines.slice(scopeEndIdx >= 0 ? splitIdx + 1 : splitIdx) : [];
 
           const parsedConf = parseScopeConfLines(scopeLines);
           rawEntries = parsedConf.rawEntries;
@@ -1863,7 +1911,8 @@
             gen,
             phase1Data.deferredLabelPkgs,
             phase1Data.uniquePkgs,
-            phase1Data.labels
+            phase1Data.labels,
+            phase1Data.cacheTs
           );
         }
       } finally {
