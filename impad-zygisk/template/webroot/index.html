@@ -902,7 +902,7 @@
       }
     }
 
-    async function queryPackageLabelsAsync(pkgs, gen, activePkgSet, mergedLabels, preserveTs = 0) {
+    async function queryPackageLabelsAsync(pkgs, gen, activePkgSet, mergedLabels, cacheState = { ts: 0 }) {
       if (
         !window.ksu ||
         typeof window.ksu.getPackagesInfo !== "function" ||
@@ -931,12 +931,15 @@
               anyChanged = true;
             }
           }
-          saveLabelCache(mergedLabels, activePkgSet, preserveTs || 0);
+          saveLabelCache(mergedLabels, activePkgSet, cacheState.ts || 0);
           wroteAny = true;
         }
       }
-      if (gen === loadGeneration && (!preserveTs || wroteAny)) {
-        saveLabelCache(mergedLabels, activePkgSet, preserveTs || Date.now());
+      if (gen === loadGeneration && (!cacheState.ts || wroteAny)) {
+        if (!cacheState.ts) {
+          cacheState.ts = Date.now();
+        }
+        saveLabelCache(mergedLabels, activePkgSet, cacheState.ts);
       }
       return anyChanged;
     }
@@ -1187,11 +1190,12 @@
       }
 
       const deferredLabelPkgs = [...deferredUncachedPkgs, ...deferredCachedPkgs];
+      let cacheTs = fresh ? ts : 0;
       if (priorityMissingPkgs.length > 0 || (!fresh && deferredLabelPkgs.length === 0)) {
-        const saveTs = fresh ? ts : (deferredLabelPkgs.length === 0 ? Date.now() : 0);
-        saveLabelCache(labels, uniquePkgs, saveTs);
+        cacheTs = fresh ? ts : (deferredLabelPkgs.length === 0 ? Date.now() : 0);
+        saveLabelCache(labels, uniquePkgs, cacheTs);
       }
-      return { labels, deferredLabelPkgs, cacheTs: fresh ? ts : 0 };
+      return { labels, deferredLabelPkgs, cacheTs };
     }
 
     function buildPhase1Packages(pkgLines, configuredPkgs) {
@@ -1353,6 +1357,7 @@
       bgEnrichInFlight = true;
       updateStatus();
 
+      const cacheState = { ts: cacheTs };
       const enrichStateEpoch = stateEpoch;
       const stateTargets = [...savedBaselineSet].filter((k) => isValidKey(k) && installedMap.has(k));
 
@@ -1414,7 +1419,7 @@
                   }
                 }
               }
-              saveLabelCache(seededLabels, activePkgSet, cacheTs || 0);
+              saveLabelCache(seededLabels, activePkgSet, cacheState.ts || 0);
             }
 
             if (enrichStateEpoch === stateEpoch) {
@@ -1442,7 +1447,7 @@
 
       if (hasDeferredLabels) {
         tasks.push(
-          queryPackageLabelsAsync(deferredLabelPkgs, gen, activePkgSet, seededLabels, cacheTs).then((changed) => {
+          queryPackageLabelsAsync(deferredLabelPkgs, gen, activePkgSet, seededLabels, cacheState).then((changed) => {
             if (changed && gen === loadGeneration) {
               rebuildSections();
               renderList();

@@ -111,6 +111,7 @@ android {
         applicationId = "io.github.ezta23x.impadultra"
         minSdk = 27
         targetSdk = 36
+        // 7-digit SemVer+stage: MAJOR*1_000_000 + MINOR*10_000 + PATCH*100 + stage (01..98 pre, 99 stable)
         versionCode = 1060099
         versionName = "1.6.0"
 

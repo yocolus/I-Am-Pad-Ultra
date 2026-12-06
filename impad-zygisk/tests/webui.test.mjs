@@ -1088,3 +1088,113 @@ test("fallback split without __SCOPE_END__ preserves the first __USER__ marker l
   assert.ok(st.compatItems.some((i) => i.key === "com.tencent.mm@10"), "first __USER__:10 marker must not be sliced off");
   assert.equal(st.compatItems.some((i) => i.key === "com.tencent.mm@0"), false);
 });
+
+test("shared cacheState preserves freshly written TTL when Phase 2 promotes system packages after label tasks", async () => {
+  const store = new Map();
+  const fakeLocalStorage = {
+    getItem(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(k, v) {
+      store.set(k, String(v));
+    },
+  };
+  const ui = await createWebUiSandbox(null, { localStorage: fakeLocalStorage });
+
+  // Sub-case (a): Cold cache + deferred non-priority app finishes BEFORE dumpsys promotes system app
+  let resolveDumpsysA;
+  await ui.reloadWithKsu(
+    {
+      exec(cmd, _opts, cbName) {
+        if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+          ui.ctx[cbName](
+            0,
+            [
+              "__FOUND__:/data/adb/impad_ultra_scope.conf",
+              "# I'm Pad Ultra Zygisk scope",
+              "__SCOPE_END__",
+              "__USERMETA__:0:主空间",
+              "__USER__:0",
+              "package:com.tencent.mm",
+              "package:com.other.deferred",
+              "__SYS__",
+              "package:com.corp.syswecom",
+            ].join("\n"),
+            ""
+          );
+        } else if (cmd.includes("dumpsys package r")) {
+          resolveDumpsysA = () => ui.ctx[cbName](0, "__SIG__:wework:com.corp.syswecom\n", "");
+        } else {
+          ui.ctx[cbName](0, "", "");
+        }
+      },
+      getPackagesInfo(rawPkgs) {
+        const pkgs = JSON.parse(rawPkgs);
+        const labels = {
+          "com.tencent.mm": "微信",
+          "com.other.deferred": "延迟第三方",
+          "com.corp.syswecom": "系统企微",
+        };
+        return JSON.stringify(pkgs.map((p) => ({ packageName: p, appLabel: labels[p] || p })));
+      },
+    },
+    { waitEnrich: false }
+  );
+
+  // Let queryPackageLabelsAsync chunk finish and stamp cacheState.ts = Date.now()
+  await new Promise((r) => setTimeout(r, 15));
+  resolveDumpsysA();
+  await ui.evalExpr("bgEnrichPromise");
+
+  const persistedA = JSON.parse(store.get("impad_pkg_labels_v1"));
+  assert.ok(persistedA.ts > 0, "later system-app promotion must not clobber valid cache ts back to 0");
+  assert.equal(persistedA.labels["com.other.deferred"], "延迟第三方");
+  assert.equal(persistedA.labels["com.corp.syswecom"], "系统企微");
+
+  // Sub-case (b): Cold cache + no deferred apps (all priority) + later dumpsys promotion
+  store.clear();
+  let resolveDumpsysB;
+  await ui.reloadWithKsu(
+    {
+      exec(cmd, _opts, cbName) {
+        if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+          ui.ctx[cbName](
+            0,
+            [
+              "__FOUND__:/data/adb/impad_ultra_scope.conf",
+              "# I'm Pad Ultra Zygisk scope",
+              "__SCOPE_END__",
+              "__USERMETA__:0:主空间",
+              "__USER__:0",
+              "package:com.tencent.mm",
+              "__SYS__",
+              "package:com.corp.syswecom2",
+            ].join("\n"),
+            ""
+          );
+        } else if (cmd.includes("dumpsys package r")) {
+          resolveDumpsysB = () => ui.ctx[cbName](0, "__SIG__:wework:com.corp.syswecom2\n", "");
+        } else {
+          ui.ctx[cbName](0, "", "");
+        }
+      },
+      getPackagesInfo(rawPkgs) {
+        const pkgs = JSON.parse(rawPkgs);
+        const labels = {
+          "com.tencent.mm": "微信",
+          "com.corp.syswecom2": "系统企微二",
+        };
+        return JSON.stringify(pkgs.map((p) => ({ packageName: p, appLabel: labels[p] || p })));
+      },
+    },
+    { waitEnrich: false }
+  );
+
+  resolveDumpsysB();
+  await ui.evalExpr("bgEnrichPromise");
+
+  const persistedB = JSON.parse(store.get("impad_pkg_labels_v1"));
+  assert.ok(persistedB.ts > 0, "Phase 1 cache ts must survive later Phase 2 promotion when no deferred apps exist");
+  assert.equal(persistedB.labels["com.tencent.mm"], "微信");
+  assert.equal(persistedB.labels["com.corp.syswecom2"], "系统企微二");
+});
