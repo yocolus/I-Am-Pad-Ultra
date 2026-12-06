@@ -111,8 +111,8 @@ android {
         applicationId = "io.github.ezta23x.impadultra"
         minSdk = 27
         targetSdk = 36
-        versionCode = 10600
-        versionName = "1.6.0-pre.3"
+        versionCode = 1060099
+        versionName = "1.6.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
