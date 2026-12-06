@@ -818,7 +818,7 @@ pub fn hook_method(
         // Prevent double-hooking
         if G_HOOK_RECORDS
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|m| m.contains_key(&target_art))
         {
@@ -881,13 +881,17 @@ pub fn hook_method(
         let ep_ptr = (target_art + ep_off) as *mut *const u8;
         ep_ptr.write_volatile(trampoline);
 
-        G_HOOK_RECORDS.lock().unwrap().as_mut().unwrap().insert(
-            target_art,
-            HookRecord {
-                backup_art,
-                original_access_flags,
-            },
-        );
+        G_HOOK_RECORDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                target_art,
+                HookRecord {
+                    backup_art,
+                    original_access_flags,
+                },
+            );
     }
     logi!(
         "Zygisk: hooked target={:#x} bridge={:#x}",
@@ -920,7 +924,7 @@ pub fn unhook_method(_env: *mut RawJNIEnv, target_art: usize, backup_art: usize)
     let af_off = G_ACCESS_FLAGS_OFFSET.load(Ordering::Relaxed);
 
     let original_access_flags = {
-        let records = G_HOOK_RECORDS.lock().unwrap();
+        let records = G_HOOK_RECORDS.lock().unwrap_or_else(|e| e.into_inner());
         match records.as_ref().and_then(|m| m.get(&target_art)) {
             Some(r) if r.backup_art == backup_art => r.original_access_flags,
             _ => {
@@ -946,12 +950,13 @@ pub fn unhook_method(_env: *mut RawJNIEnv, target_art: usize, backup_art: usize)
         std::ptr::copy_nonoverlapping(backup_art as *const u8, target_art as *mut u8, method_size);
         ((target_art + af_off) as *mut u32).write_volatile(original_access_flags);
     }
-    G_HOOK_RECORDS
+    if let Some(records) = G_HOOK_RECORDS
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_mut()
-        .unwrap()
-        .remove(&target_art);
+    {
+        records.remove(&target_art);
+    }
     logi!("Zygisk: unhooked target={:#x}", target_art);
     0
 }
@@ -991,7 +996,7 @@ pub fn deoptimize_method(_env: *mut RawJNIEnv, target_art: usize) -> bool {
     unsafe {
         if G_HOOK_RECORDS
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|m| m.contains_key(&target_art))
         {

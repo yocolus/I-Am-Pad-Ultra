@@ -550,12 +550,14 @@ test("classifyKnown respects package boundaries and auto-prune preserves @all an
 
 test("auto-discovers custom WeWork and DingTalk clients via __SIG__ lines", async () => {
   const ui = await createWebUiSandbox();
+  let scanCmd = "";
   let savedCmd = "";
   await ui.reloadWithKsu({
     exec(cmd, _opts, cbName) {
       if (cmd.includes("__FOUND__")) {
         ui.ctx[cbName](0, "__FOUND__:/data/adb/impad_ultra_scope.conf\n# I'm Pad Ultra Zygisk scope\n", "");
       } else if (cmd.includes("__USER__")) {
+        scanCmd = cmd;
         ui.ctx[cbName](
           0,
           [
@@ -603,6 +605,14 @@ test("auto-discovers custom WeWork and DingTalk clients via __SIG__ lines", asyn
   );
   assert.equal(ui.ctx.classifyKnown("com.tencent.weworklocal").kind, "official");
   assert.equal(ui.ctx.classifyKnown("invalid_pkg"), null);
+  assert.ok(
+    scanCmd.includes("com\\.tencent\\.wework(local)?\\."),
+    "dumpsys probe should match both com.tencent.wework and com.tencent.weworklocal activities"
+  );
+  assert.ok(
+    scanCmd.includes("com.tencent.wework.*|com.tencent.weworklocal.*)"),
+    "case statement should classify com.tencent.weworklocal.* under wework family"
+  );
 
   ui.ctx.selectCompatibleAll();
   await ui.ctx.saveConfig();

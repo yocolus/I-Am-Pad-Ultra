@@ -191,6 +191,8 @@ init_default_scope() {
   sig_file="${TMPDIR:-/data/local/tmp}/impad_sig_pkgs.$$.list"
   rm -f "$sig_file"
   {
+    # Fast path for installs with extracted native libs; modern extractNativeLibs="false"
+    # APKs are covered by the dumpsys package resolver probe below.
     for so in /data/app/*/*/lib/*/libweworklocal_framework.so /data/app/*/*/lib/*/libwework_framework.so /data/app/*/lib/*/libweworklocal_framework.so /data/app/*/lib/*/libwework_framework.so; do
       [ -f "$so" ] || continue
       dir="${so%/lib/*}"
@@ -198,7 +200,7 @@ init_default_scope() {
       printf '%s\n' "${base%%-*}"
     done
     dumpsys package r 2>/dev/null |
-      grep -Eo '[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+/(com\.tencent\.wework\.(launch\.(WwMainActivity|WwSplashActivity|LaunchSplashActivity|AppSchemeLaunchActivity)|login\.controller\.LoginWxAuthActivity)|com\.alibaba\.android\.(rimet\.biz\.(LaunchHomeActivity|SplashActivity|home\.activity\.HomeActivity)|user\.login\.SignUpWithPwdActivity))' |
+      grep -Eo '[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+/(com\.tencent\.wework(local)?\.(launch\.(WwMainActivity|WwSplashActivity|LaunchSplashActivity|AppSchemeLaunchActivity)|login\.controller\.LoginWxAuthActivity)|com\.alibaba\.android\.(rimet\.biz\.(LaunchHomeActivity|SplashActivity|home\.activity\.HomeActivity)|user\.login\.SignUpWithPwdActivity))' |
       sed 's|/.*||'
   } | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' | sort -u > "$sig_file" || true
 
@@ -262,16 +264,40 @@ chmod 0644 "$PERSIST_SCOPE" 2>/dev/null || true
 DIAG_ON=false
 tr -d "\r" < "$MODPATH/scope.conf" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx '# @diag_log=1' 2>/dev/null && DIAG_ON=true
 
-for pkg in com.tencent.mm com.tencent.mobileqq com.tencent.tim com.tencent.wework com.tencent.weworklocal com.alibaba.android.rimet com.alibaba.dingtalk.global com.airchina.wecompro com.zwfw.YueZhengYi cn.powerchina.pact com.cscec.portal com.xingin.xhs com.xunmeng.pinduoduo; do
-  for cdir in /data/user/*/"$pkg"/code_cache; do
-    [ -d "$cdir" ] || continue
-    if [ "$DIAG_ON" = true ]; then
-      rm -f "$cdir"/.oat_rt_*
+clean_code_cache_dir() {
+  cdir="$1"
+  [ -d "$cdir" ] || return 0
+  if [ "$DIAG_ON" = true ]; then
+    rm -f "$cdir"/.oat_rt_*
+  else
+    rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log "$cdir"/.oat_profile_log.lock
+  fi
+}
+
+if [ -f "$MODPATH/scope.conf" ]; then
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    line=$(printf "%s" "$raw_line" | tr -d "\r" | sed "s/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//")
+    [ -n "$line" ] || continue
+    target=$(printf "%s" "${line%%=*}" | sed "s/[[:space:]]*$//")
+    case "$target" in
+      *@*) pkg="${target%@*}"; uid_spec="${target#*@}" ;;
+      *) pkg="$target"; uid_spec="all" ;;
+    esac
+    case "$pkg" in
+      ""|*/*|*..*|*[[:space:]]*) continue ;;
+    esac
+    if [ "$uid_spec" = "all" ] || [ "$uid_spec" = "ALL" ]; then
+      for cdir in /data/user/[0-9]*/"$pkg"/code_cache; do
+        clean_code_cache_dir "$cdir"
+      done
     else
-      rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log "$cdir"/.oat_profile_log.lock
+      case "$uid_spec" in
+        ""|*[!0-9]*) continue ;;
+      esac
+      clean_code_cache_dir "/data/user/${uid_spec}/${pkg}/code_cache"
     fi
-  done
-done
+  done < "$MODPATH/scope.conf"
+fi
 
 ui_print "- Setting permissions"
 set_perm_recursive "$MODPATH/zygisk" 0 0 0755 0644

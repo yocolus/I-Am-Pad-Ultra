@@ -1,11 +1,12 @@
 package io.github.ezta23x.impadultra.hook
 
+import android.util.Log
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.highcapable.kavaref.extension.toClassOrNull
 import io.github.ezta23x.impadultra.BuildConfig
 import io.github.ezta23x.impadultra.core.AppHooker
 import io.github.ezta23x.impadultra.core.afterApplicationAttach
-import io.github.ezta23x.impadultra.core.hookAllToReturn
+import io.github.ezta23x.impadultra.core.hookToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
 import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedModule
@@ -55,12 +56,18 @@ internal class WeWorkHooker : AppHooker {
                                 !it.isSynthetic
                         }
                 }.getOrDefault(emptyList())
-                module.hookAllToReturn(
-                    methods = methods,
-                    value = true,
-                    protective = true,
-                )
-                hookedCount += methods.size
+                for (method in methods) {
+                    runCatching {
+                        module.hookToReturn(method = method, value = true, protective = true)
+                        hookedCount++
+                    }.onFailure { err ->
+                        module.log(
+                            Log.WARN,
+                            TAG,
+                            "Failed to hook ${method.declaringClass.name}.${method.name}: ${err.message}",
+                        )
+                    }
+                }
             }
             return hookedCount
         }

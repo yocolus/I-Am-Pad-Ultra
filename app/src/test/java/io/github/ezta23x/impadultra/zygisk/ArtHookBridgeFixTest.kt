@@ -1,17 +1,24 @@
 package io.github.ezta23x.impadultra.zygisk
 
 import android.content.pm.ApplicationInfo
+import android.util.Log
 import io.github.ezta23x.impadultra.bridge.IHookBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Member
 import java.lang.reflect.Method
 
 class ArtHookBridgeFixTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private object InitProbeFlags {
         var staticTargetInit = false
@@ -210,5 +217,37 @@ class ArtHookBridgeFixTest {
         } finally {
             ZygiskEntry.resetForTesting()
         }
+    }
+
+    @Test
+    fun recordDiagLine_fallsBackToUnlockedAppendWhenLockFileUnavailable() {
+        val noopBridge = object : IHookBridge {
+            override fun hookMethod(
+                member: Member,
+                callback: IHookBridge.IMemberHookCallback,
+                priority: Int,
+            ): IHookBridge.MemberUnhookHandle = object : IHookBridge.MemberUnhookHandle {
+                override fun unhook() = Unit
+            }
+            override fun deoptimize(executable: Executable): Boolean = false
+            override fun invokeOriginalMethod(method: Method, thisObject: Any?, args: Array<Any?>): Any? = null
+            override fun <T> invokeOriginalConstructor(ctor: Constructor<T?>, thisObject: T, args: Array<Any?>) = Unit
+            override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T {
+                throw UnsupportedOperationException()
+            }
+        }
+        val dataDir = tempFolder.newFolder("diag_data")
+        val codeCache = File(dataDir, "code_cache").apply { mkdirs() }
+        // Creating a directory at .oat_profile_log.lock forces RandomAccessFile(..., "rw") to fail.
+        File(codeCache, EmbeddedXposedInterface.DIAG_LOG_LOCK_FILE_NAME).mkdirs()
+
+        val embedded = EmbeddedXposedInterface(noopBridge)
+        embedded.attachDiagLogDir(dataDir.absolutePath, "com.example.diag")
+        embedded.recordDiagLine(Log.INFO, "DiagTest", "fallback log line")
+
+        val diagFile = File(codeCache, EmbeddedXposedInterface.DIAG_LOG_FILE_NAME)
+        assertTrue("diag log file should still be written when lock fails", diagFile.isFile)
+        val content = diagFile.readText()
+        assertTrue("diag log content missing expected message: $content", content.contains("DiagTest: fallback log line"))
     }
 }

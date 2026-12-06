@@ -1,12 +1,13 @@
 package io.github.ezta23x.impadultra.hook
 
 import android.util.Log
+import com.highcapable.kavaref.extension.toClassOrNull
 import io.github.ezta23x.impadultra.BuildConfig
 import io.github.ezta23x.impadultra.core.AppHooker
 import io.github.ezta23x.impadultra.core.DexMethodCache
 import io.github.ezta23x.impadultra.core.afterApplicationAttach
 import io.github.ezta23x.impadultra.core.hasAnyClass
-import io.github.ezta23x.impadultra.core.hookDexMethodToReturn
+import io.github.ezta23x.impadultra.core.hookToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
 import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedModule
@@ -51,51 +52,81 @@ internal class CustomWeWorkHooker : AppHooker {
         }
         module.afterApplicationAttach(param.classLoader, TAG) { context ->
             val cache = DexMethodCache(module, context)
-            val wwUtilHooked = runCatching {
-                module.hookDexMethodToReturn(cache, "m_cw1", context.classLoader, true, protective = true) {
-                    findMethod {
-                        searchPackages("com.tencent.wework.common.utils")
-                        matcher {
-                            declaredClass("com.tencent.wework.common.utils.WwUtil")
-                            returnType(Boolean::class.javaPrimitiveType!!)
-                            paramCount(0)
-                            modifiers(Modifier.STATIC)
-                            usingStrings(
-                                "isPadJudge",
-                                "isPadWhiteListFromServer", "isPadBlackListFromServer",
-                                "isPadWhiteListFromLocal", "isPadBlackListFromLocal",
-                            )
-                        }
-                    }.singleOrNull()?.toDexMethod()
-                        ?: findMethod {
-                            searchPackages("com.tencent.wework.common.utils")
-                            matcher {
-                                declaredClass("com.tencent.wework.common.utils.WwUtil")
-                                returnType(Boolean::class.javaPrimitiveType!!)
-                                paramCount(0)
-                                modifiers(Modifier.STATIC)
-                                usingStrings("isPadJudge confirm no pad")
-                            }
-                        }.singleOrNull()?.toDexMethod()
-                        ?: findMethod {
-                            searchPackages("com.tencent.wework.common.utils")
-                            matcher {
-                                declaredClass("com.tencent.wework.common.utils.WwUtil")
-                                name("isPad")
-                                returnType(Boolean::class.javaPrimitiveType!!)
-                                paramCount(0)
-                                modifiers(Modifier.STATIC)
-                            }
-                        }.single().toDexMethod()
+            val wwUtilPresent = "com.tencent.wework.common.utils.WwUtil".toClassOrNull(context.classLoader) != null
+            val wwUtilMethod = if (!wwUtilPresent) {
+                cache.markOptionalAbsent("m_cw1")
+                null
+            } else {
+                runCatching {
+                    cache.findOrLoadBatch(
+                        classLoader = context.classLoader,
+                        finders = emptyMap(),
+                        optionalFinders = mapOf(
+                            "m_cw1" to {
+                                findMethod {
+                                    searchPackages("com.tencent.wework.common.utils")
+                                    matcher {
+                                        declaredClass("com.tencent.wework.common.utils.WwUtil")
+                                        returnType(Boolean::class.javaPrimitiveType!!)
+                                        paramCount(0)
+                                        modifiers(Modifier.STATIC)
+                                        usingStrings(
+                                            "isPadJudge",
+                                            "isPadWhiteListFromServer", "isPadBlackListFromServer",
+                                            "isPadWhiteListFromLocal", "isPadBlackListFromLocal",
+                                        )
+                                    }
+                                }.singleOrNull()?.toDexMethod()
+                                    ?: findMethod {
+                                        searchPackages("com.tencent.wework.common.utils")
+                                        matcher {
+                                            declaredClass("com.tencent.wework.common.utils.WwUtil")
+                                            returnType(Boolean::class.javaPrimitiveType!!)
+                                            paramCount(0)
+                                            modifiers(Modifier.STATIC)
+                                            usingStrings("isPadJudge confirm no pad")
+                                        }
+                                    }.singleOrNull()?.toDexMethod()
+                                    ?: findMethod {
+                                        searchPackages("com.tencent.wework.common.utils")
+                                        matcher {
+                                            declaredClass("com.tencent.wework.common.utils.WwUtil")
+                                            name("isPad")
+                                            returnType(Boolean::class.javaPrimitiveType!!)
+                                            paramCount(0)
+                                            modifiers(Modifier.STATIC)
+                                        }
+                                    }.singleOrNull()?.toDexMethod()
+                            },
+                        ),
+                    ).optionalMethods["m_cw1"]
+                }.onFailure { err ->
+                    module.log(
+                        Log.WARN,
+                        TAG,
+                        "CustomWeWork WwUtil lookup failed, falling back to WeworkServiceImpl: ${err.message}",
+                    )
+                }.getOrNull()
+            }
+            val wwUtilHooked = if (wwUtilMethod != null) {
+                runCatching {
+                    module.hookToReturn(wwUtilMethod, true, protective = true)
+                    true
+                }.getOrElse { err ->
+                    module.log(
+                        Log.WARN,
+                        TAG,
+                        "CustomWeWork WwUtil hook failed, falling back to WeworkServiceImpl: ${err.message}",
+                    )
+                    false
                 }
-                true
-            }.getOrElse { err ->
-                module.log(Log.WARN, TAG, "CustomWeWork WwUtil hook failed, falling back to WeworkServiceImpl: ${err.message}")
+            } else {
+                module.log(Log.INFO, TAG, "CustomWeWork WwUtil unavailable/unmatched, falling back to WeworkServiceImpl")
                 false
             }
             // Also hook WeworkServiceImpl.isAndroidPad* (needed by WeWork Local independent-Pad QR
             // getDeviceType() -> 0x00020003), and include isPad() / isAndroidPadDeviceType() fallbacks
-            // if WwUtil lookup failed.
+            // if WwUtil lookup or hook failed.
             WeWorkHooker.hookServiceImpl(module, context.classLoader, includeIsPad = !wwUtilHooked)
         }
     }

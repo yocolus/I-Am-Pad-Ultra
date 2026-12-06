@@ -82,46 +82,52 @@ class EmbeddedXposedInterface(
                 if (parentDir != null && !parentDir.exists()) {
                     parentDir.mkdirs()
                 }
-                val lockFile = File(parentDir, DIAG_LOG_LOCK_FILE_NAME)
-                RandomAccessFile(lockFile, "rw").use { raf ->
-                    raf.channel.lock().use {
-                        if (file.isFile && file.length() > MAX_DIAG_LOG_BYTES) {
-                            val bytes = file.readBytes()
-                            val start = (bytes.size - KEEP_DIAG_LOG_BYTES).coerceAtLeast(0)
-                            var cut = start
-                            while (cut < bytes.size && bytes[cut] != '\n'.code.toByte()) {
-                                cut++
+                val writeBody = {
+                    if (file.isFile && file.length() > MAX_DIAG_LOG_BYTES) {
+                        val bytes = file.readBytes()
+                        val start = (bytes.size - KEEP_DIAG_LOG_BYTES).coerceAtLeast(0)
+                        var cut = start
+                        while (cut < bytes.size && bytes[cut] != '\n'.code.toByte()) {
+                            cut++
+                        }
+                        val trimmed = if (cut + 1 < bytes.size) {
+                            bytes.copyOfRange(cut + 1, bytes.size)
+                        } else {
+                            ByteArray(0)
+                        }
+                        @Suppress("DEPRECATION")
+                        val tid = Thread.currentThread().id
+                        val tmp = File(parentDir, "${file.name}.${android.os.Process.myPid()}.$tid.tmp")
+                        try {
+                            FileOutputStream(tmp, false).use { out ->
+                                out.write(trimmed)
+                                out.write(line.toByteArray(Charsets.UTF_8))
                             }
-                            val trimmed = if (cut + 1 < bytes.size) {
-                                bytes.copyOfRange(cut + 1, bytes.size)
-                            } else {
-                                ByteArray(0)
-                            }
-                            @Suppress("DEPRECATION")
-                            val tid = Thread.currentThread().id
-                            val tmp = File(parentDir, "${file.name}.${android.os.Process.myPid()}.$tid.tmp")
-                            try {
-                                FileOutputStream(tmp, false).use { out ->
+                            if (!tmp.renameTo(file)) {
+                                FileOutputStream(file, false).use { out ->
                                     out.write(trimmed)
                                     out.write(line.toByteArray(Charsets.UTF_8))
                                 }
-                                if (!tmp.renameTo(file)) {
-                                    FileOutputStream(file, false).use { out ->
-                                        out.write(trimmed)
-                                        out.write(line.toByteArray(Charsets.UTF_8))
-                                    }
-                                }
-                            } finally {
-                                if (tmp.exists()) {
-                                    tmp.delete()
-                                }
                             }
-                        } else {
-                            FileOutputStream(file, true).use { out ->
-                                out.write(line.toByteArray(Charsets.UTF_8))
+                        } finally {
+                            if (tmp.exists()) {
+                                tmp.delete()
                             }
                         }
+                    } else {
+                        FileOutputStream(file, true).use { out ->
+                            out.write(line.toByteArray(Charsets.UTF_8))
+                        }
                     }
+                }
+                val lockFile = parentDir?.let { File(it, DIAG_LOG_LOCK_FILE_NAME) }
+                val raf = lockFile?.let { runCatching { RandomAccessFile(it, "rw") }.getOrNull() }
+                val fileLock = raf?.let { runCatching { it.channel.lock() }.getOrNull() }
+                try {
+                    writeBody()
+                } finally {
+                    runCatching { fileLock?.release() }
+                    runCatching { raf?.close() }
                 }
             }
         }

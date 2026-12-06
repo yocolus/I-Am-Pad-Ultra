@@ -454,6 +454,19 @@ internal class DexMethodCache private constructor(
         putAndFlush(cacheKey, value)
     }
 
+    /**
+     * Marks an optional cache [cacheKey] as absent (`_absent_`) without loading DexKit,
+     * no-oping when already recorded so repeated cold starts skip disk writes.
+     */
+    fun markOptionalAbsent(cacheKey: String) {
+        synchronized(lock) {
+            ensureLoaded()
+            if (props.getProperty(cacheKey)?.trim() != OPTIONAL_ABSENT_SENTINEL) {
+                putAndFlush(cacheKey, OPTIONAL_ABSENT_SENTINEL)
+            }
+        }
+    }
+
     private fun recordProperty(key: String, value: String) {
         props.setProperty(key, value)
         removedKeys.remove(key)

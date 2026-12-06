@@ -136,6 +136,31 @@ class DexMethodCacheTest {
     }
 
     @Test
+    fun markOptionalAbsent_persistsSentinelAndSkipsDexKitOnSubsequentBatch() {
+        val cacheDir = tempFolder.newFolder("code_cache_mark_absent")
+        val firstRun = DexMethodCache.forTesting(cacheDir, "450_1000_25")
+        firstRun.markOptionalAbsent("m_cw1")
+        assertEquals(DexMethodCache.OPTIONAL_ABSENT_SENTINEL, firstRun.getRaw("m_cw1"))
+
+        val propsFile = File(cacheDir, DexMethodCache.CACHE_FILE_NAME)
+        val mtimeBefore = propsFile.lastModified()
+        // Calling markOptionalAbsent a second time should be a no-op.
+        firstRun.markOptionalAbsent("m_cw1")
+        assertEquals(mtimeBefore, propsFile.lastModified())
+
+        val secondRun = DexMethodCache.forTesting(cacheDir, "450_1000_25")
+        val resolved = secondRun.findOrLoadBatch(
+            classLoader = DexMethodCacheTest::class.java.classLoader!!,
+            finders = emptyMap(),
+            optionalFinders = mapOf(
+                "m_cw1" to { error("optional finder must not run after markOptionalAbsent") },
+            ),
+        )
+        assertTrue(resolved.optionalMethods.containsKey("m_cw1"))
+        assertNull(resolved.optionalMethods["m_cw1"])
+    }
+
+    @Test
     fun concurrentInstances_mergeKeysInsteadOfClobberingDiskState() {
         val cacheDir = tempFolder.newFolder("code_cache_merge")
         val instanceA = DexMethodCache.forTesting(cacheDir, "500_1000_25")
