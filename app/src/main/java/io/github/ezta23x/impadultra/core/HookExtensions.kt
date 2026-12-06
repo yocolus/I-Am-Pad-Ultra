@@ -10,6 +10,7 @@ import io.github.ezta23x.impadultra.BuildConfig
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.result.MethodData
 import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -240,3 +241,49 @@ internal fun XposedModule.hookDexMethodToReturn(
     val method = cache.findOrLoad(cacheKey, classLoader, finder)
     hookToReturn(method, value, protective)
 }
+
+internal inline fun <T> Iterable<T>.singleUniqueByOrNull(
+    keySelector: (T) -> String,
+): T? {
+    var unique: T? = null
+    var uniqueKey: String? = null
+    for (item in this) {
+        val key = keySelector(item)
+        if (uniqueKey == null) {
+            unique = item
+            uniqueKey = key
+        } else if (uniqueKey != key) {
+            return null
+        }
+    }
+    return unique
+}
+
+internal inline fun <T> Iterable<T>.singleUniqueBy(
+    keySelector: (T) -> String,
+): T {
+    var unique: T? = null
+    var uniqueKey: String? = null
+    for (item in this) {
+        val key = keySelector(item)
+        if (uniqueKey == null) {
+            unique = item
+            uniqueKey = key
+        } else if (uniqueKey != key) {
+            throw IllegalArgumentException(
+                "Collection has more than one distinct element ($uniqueKey, $key).",
+            )
+        }
+    }
+    if (uniqueKey == null) {
+        throw NoSuchElementException("Collection is empty.")
+    }
+    @Suppress("UNCHECKED_CAST")
+    return unique as T
+}
+
+internal fun Iterable<MethodData>.singleUniqueOrNull(): MethodData? =
+    singleUniqueByOrNull { it.descriptor }
+
+internal fun Iterable<MethodData>.singleUnique(): MethodData =
+    singleUniqueBy { it.descriptor }

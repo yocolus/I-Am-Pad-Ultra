@@ -10,6 +10,7 @@ import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
 import io.github.ezta23x.impadultra.core.matchesPackageFamily
+import io.github.ezta23x.impadultra.core.singleUniqueOrNull
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Modifier
@@ -76,7 +77,7 @@ internal class CustomWeWorkHooker : AppHooker {
                                             "isPadWhiteListFromLocal", "isPadBlackListFromLocal",
                                         )
                                     }
-                                }.singleOrNull()?.toDexMethod()
+                                }.singleUniqueOrNull()?.toDexMethod()
                                     ?: findMethod {
                                         searchPackages("com.tencent.wework.common.utils")
                                         matcher {
@@ -86,7 +87,7 @@ internal class CustomWeWorkHooker : AppHooker {
                                             modifiers(Modifier.STATIC)
                                             usingStrings("isPadJudge confirm no pad")
                                         }
-                                    }.singleOrNull()?.toDexMethod()
+                                    }.singleUniqueOrNull()?.toDexMethod()
                                     ?: findMethod {
                                         searchPackages("com.tencent.wework.common.utils")
                                         matcher {
@@ -96,7 +97,7 @@ internal class CustomWeWorkHooker : AppHooker {
                                             paramCount(0)
                                             modifiers(Modifier.STATIC)
                                         }
-                                    }.singleOrNull()?.toDexMethod()
+                                    }.singleUniqueOrNull()?.toDexMethod()
                             },
                         ),
                     ).optionalMethods["m_cw1"]

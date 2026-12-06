@@ -9,6 +9,7 @@ import io.github.ezta23x.impadultra.core.afterApplicationAttach
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookDexMethodToReturn
 import io.github.ezta23x.impadultra.core.matchesPackageFamily
+import io.github.ezta23x.impadultra.core.singleUnique
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Modifier
@@ -61,7 +62,7 @@ internal class PddHooker : AppHooker {
                         }
                     }
                     module.log(Log.INFO, TAG, "PDD pad decision candidates=${matches.size}")
-                    matches.single().toDexMethod()
+                    matches.singleUnique().toDexMethod()
                 }
             }.onFailure {
                 module.log(Log.WARN, TAG, "PDD pad decision hook failed (ignored): ${it.message}")

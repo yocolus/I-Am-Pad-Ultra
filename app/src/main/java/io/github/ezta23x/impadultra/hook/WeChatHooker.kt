@@ -1,9 +1,11 @@
 package io.github.ezta23x.impadultra.hook
 
+import android.annotation.TargetApi
 import android.app.Application
 import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.util.Log
 import com.highcapable.kavaref.extension.toClassOrNull
 import io.github.ezta23x.impadultra.BuildConfig
@@ -15,15 +17,19 @@ import io.github.ezta23x.impadultra.core.findTinkerAttachMethod
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookToReturn
 import io.github.ezta23x.impadultra.core.matchesPackageFamily
+import io.github.ezta23x.impadultra.core.singleUnique
+import io.github.ezta23x.impadultra.core.singleUniqueOrNull
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
+import java.lang.StackWalker
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.stream.Stream
 import kotlin.coroutines.Continuation
 
 internal class WeChatHooker : AppHooker {
@@ -46,8 +52,11 @@ internal class WeChatHooker : AppHooker {
             "LSPHooker_",
             "EdHooker_",
             "java.lang.reflect.",
+            "java.lang.invoke.",
+            "java.lang.StackWalker",
             "java.lang.Thread",
             "java.lang.Throwable",
+            "java.util.stream.",
             "dalvik.system.",
         )
 
@@ -113,8 +122,8 @@ internal class WeChatHooker : AppHooker {
             return false
         }
 
-        internal fun shouldSpoofFoldableForStack(
-            classNames: Sequence<String>,
+        internal fun shouldSpoofFoldableForStream(
+            frames: Stream<String>,
             workerProfileClass: String?,
             loginUtilClass: String?,
             hookedUiClass: String? = null,
@@ -123,16 +132,77 @@ internal class WeChatHooker : AppHooker {
             if (workerProfileClass == null || loginUtilClass == null) {
                 return true
             }
-            var inspected = 0
-            for (name in classNames) {
-                if (isIgnoredFrame(name, hookedUiClass)) continue
-                if (isPadAuthCallerClass(name, workerProfileClass, loginUtilClass, manualAuthClass)) {
-                    return true
-                }
-                inspected++
-                if (inspected >= STACK_INSPECT_DEPTH) break
+            return frames
+                .filter { !isIgnoredFrame(it, hookedUiClass) }
+                .limit(STACK_INSPECT_DEPTH.toLong())
+                .anyMatch { isPadAuthCallerClass(it, workerProfileClass, loginUtilClass, manualAuthClass) }
+        }
+
+        private val defaultStackInspector = StackSpoofInspector(
+            modernSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            modern = { wp, lu, ui, ma -> ModernStackInspector.shouldSpoof(wp, lu, ui, ma) },
+            legacy = { wp, lu, ui, ma ->
+                shouldSpoofFoldableForStack(
+                    frames = Throwable().stackTrace,
+                    workerProfileClass = wp,
+                    loginUtilClass = lu,
+                    hookedUiClass = ui,
+                    manualAuthClass = ma,
+                )
+            },
+        )
+    }
+
+    internal class StackSpoofInspector(
+        modernSupported: Boolean,
+        private val modern: (String?, String?, String?, String?) -> Boolean,
+        private val legacy: (String?, String?, String?, String?) -> Boolean,
+    ) {
+        @Volatile
+        private var useModern: Boolean = modernSupported
+
+        internal val isUsingModern: Boolean
+            get() = useModern
+
+        fun shouldSpoof(
+            workerProfileClass: String?,
+            loginUtilClass: String?,
+            hookedUiClass: String?,
+            manualAuthClass: String?,
+        ): Boolean {
+            if (workerProfileClass == null || loginUtilClass == null) {
+                return true
             }
-            return false
+            if (useModern) {
+                try {
+                    return modern(workerProfileClass, loginUtilClass, hookedUiClass, manualAuthClass)
+                } catch (_: Exception) {
+                    useModern = false
+                } catch (_: LinkageError) {
+                    useModern = false
+                }
+            }
+            return legacy(workerProfileClass, loginUtilClass, hookedUiClass, manualAuthClass)
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    internal object ModernStackInspector {
+        private val walker: StackWalker = StackWalker.getInstance()
+
+        fun shouldSpoof(
+            workerProfileClass: String?,
+            loginUtilClass: String?,
+            hookedUiClass: String?,
+            manualAuthClass: String?,
+        ): Boolean = walker.walk { frames ->
+            shouldSpoofFoldableForStream(
+                frames = frames.map(StackWalker.StackFrame::getClassName),
+                workerProfileClass = workerProfileClass,
+                loginUtilClass = loginUtilClass,
+                hookedUiClass = hookedUiClass,
+                manualAuthClass = manualAuthClass,
+            )
         }
     }
 
@@ -392,8 +462,7 @@ internal class WeChatHooker : AppHooker {
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept { chain ->
                         if (
-                            shouldSpoofFoldableForStack(
-                                frames = Throwable().stackTrace,
+                            defaultStackInspector.shouldSpoof(
                                 workerProfileClass = workerProfileClass,
                                 loginUtilClass = loginUtilClass,
                                 hookedUiClass = foldableUiClass,
@@ -700,7 +769,7 @@ internal class WeChatHooker : AppHooker {
                             "/cgi-bin/micromsg-bin/checkloginaspad",
                         )
                     }
-                }.singleOrNull()?.toDexMethod() ?: findMethod {
+                }.singleUniqueOrNull()?.toDexMethod() ?: findMethod {
                     excludePackages("android", "androidx", "kotlin", "kotlinx")
                     matcher {
                         modifiers(Modifier.PUBLIC or Modifier.FINAL)
@@ -715,7 +784,7 @@ internal class WeChatHooker : AppHooker {
                             "/cgi-bin/micromsg-bin/checkloginaspad",
                         )
                     }
-                }.single().toDexMethod()
+                }.singleUnique().toDexMethod()
             },
             "m_w2" to {
                 findMethod {
@@ -726,7 +795,7 @@ internal class WeChatHooker : AppHooker {
                         usingStrings("royole", "tecno", "ro.os_foldable_screen_support")
                         returnType(Boolean::class.javaPrimitiveType!!)
                     }
-                }.singleOrNull()?.toDexMethod() ?: findMethod {
+                }.singleUniqueOrNull()?.toDexMethod() ?: findMethod {
                     searchPackages("com.tencent.mm.ui")
                     matcher {
                         modifiers(Modifier.PUBLIC or Modifier.STATIC)
@@ -737,7 +806,7 @@ internal class WeChatHooker : AppHooker {
                             add { usingStrings("ro.os_foldable_screen_support") }
                         }
                     }
-                }.singleOrNull()?.toDexMethod() ?: findMethod {
+                }.singleUniqueOrNull()?.toDexMethod() ?: findMethod {
                     searchPackages("com.tencent.mm")
                     matcher {
                         modifiers(Modifier.PUBLIC or Modifier.STATIC)
@@ -745,7 +814,7 @@ internal class WeChatHooker : AppHooker {
                         returnType(Boolean::class.javaPrimitiveType!!)
                         usingStrings("inTabletEnv")
                     }
-                }.single().toDexMethod()
+                }.singleUnique().toDexMethod()
             },
         )
 
@@ -761,7 +830,7 @@ internal class WeChatHooker : AppHooker {
                         returnType(Void.TYPE)
                         usingStrings("pad-android-", "reset DEVICE_TYPE: %s")
                     }
-                }.singleOrNull()?.toDexMethod()
+                }.singleUniqueOrNull()?.toDexMethod()
             },
             "m_w4" to {
                 findMethod {
@@ -772,7 +841,7 @@ internal class WeChatHooker : AppHooker {
                         returnType(Void.TYPE)
                         usingStrings("loginAsOtherDeviceBtn", "aspad")
                     }
-                }.singleOrNull()?.toDexMethod()
+                }.singleUniqueOrNull()?.toDexMethod()
             },
             "m_w5" to {
                 findMethod {
@@ -783,7 +852,7 @@ internal class WeChatHooker : AppHooker {
                         returnType(Void.TYPE)
                         usingStrings("MicroMsg.AccountManualAuthUIC")
                     }
-                }.singleOrNull()?.toDexMethod()
+                }.singleUniqueOrNull()?.toDexMethod()
             },
         )
 }

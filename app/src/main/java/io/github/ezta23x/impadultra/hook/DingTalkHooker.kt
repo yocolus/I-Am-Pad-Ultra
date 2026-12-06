@@ -10,6 +10,8 @@ import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.hookToReturn
 import io.github.ezta23x.impadultra.core.isIgnoredAuxProcess
 import io.github.ezta23x.impadultra.core.matchesPackageFamily
+import io.github.ezta23x.impadultra.core.singleUnique
+import io.github.ezta23x.impadultra.core.singleUniqueOrNull
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
@@ -206,7 +208,7 @@ internal class DingTalkHooker : AppHooker {
                     className("$THIRD_PARTY_MANAGER_CLASS$", StringMatchType.StartsWith)
                 }
             }
-        }.singleOrNull()?.toDexMethod()
+        }.singleUniqueOrNull()?.toDexMethod()
     }
 
     override fun matchesPackage(packageName: String): Boolean =
@@ -239,7 +241,7 @@ internal class DingTalkHooker : AppHooker {
                             returnType(Boolean::class.javaPrimitiveType!!)
                             usingStrings("login_foldable_scan_android")
                         }
-                    }.singleOrNull()?.toDexMethod()
+                    }.singleUniqueOrNull()?.toDexMethod()
                 },
                 KEY_SCAN_LAUNCHER to {
                     findMethod {
@@ -252,7 +254,7 @@ internal class DingTalkHooker : AppHooker {
                             returnType(Void.TYPE)
                             usingStrings("ClickSignAsTablet")
                         }
-                    }.singleOrNull()?.toDexMethod()
+                    }.singleUniqueOrNull()?.toDexMethod()
                 },
                 KEY_THIRD_PARTY_HIDE to {
                     findMethod {
@@ -268,7 +270,7 @@ internal class DingTalkHooker : AppHooker {
                         }
                     }.filter {
                         !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers)
-                    }.singleOrNull()?.toDexMethod()
+                    }.singleUniqueOrNull()?.toDexMethod()
                 },
                 KEY_THIRD_PARTY_SCAN to {
                     findThirdPartyListenerMethod(
@@ -291,7 +293,7 @@ internal class DingTalkHooker : AppHooker {
                             returnType(String::class.java)
                             usingStrings("pad_call_back.htm", "FEShowFoldByPadTips")
                         }
-                    }.singleOrNull()?.toDexMethod()
+                    }.singleUniqueOrNull()?.toDexMethod()
                 }
                 optionalFinders[KEY_GLOBAL_SCAN_URL_LEGACY] = {
                     findMethod {
@@ -301,7 +303,7 @@ internal class DingTalkHooker : AppHooker {
                             returnType(String::class.java)
                             usingStrings("pad_call_back.htm")
                         }
-                    }.singleOrNull()?.toDexMethod()
+                    }.singleUniqueOrNull()?.toDexMethod()
                 }
             }
             val resolved = cache.findOrLoadBatch(
@@ -317,7 +319,7 @@ internal class DingTalkHooker : AppHooker {
                                 returnType(Boolean::class.javaPrimitiveType!!)
                                 usingStrings("isMultiLoginFoldableDevice")
                             }
-                        }.single().toDexMethod()
+                        }.singleUnique().toDexMethod()
                     },
                 ),
                 optionalFinders = optionalFinders,
