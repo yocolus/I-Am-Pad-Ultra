@@ -44,6 +44,23 @@ internal class DingTalkHooker : AppHooker {
         internal fun isGlobalPackage(packageName: String): Boolean =
             matchesPackageFamily(packageName, GLOBAL_PACKAGE)
 
+        internal fun isGlobalEdition(packageName: String, classLoader: ClassLoader?): Boolean {
+            if (isGlobalPackage(packageName)) return true
+            if (matchesPackageFamily(packageName, "com.alibaba.android.rimet")) return false
+            if (classLoader.hasAnyClass(
+                    "com.alibaba.dingtalk.global.BuildConfig",
+                    "com.alibaba.dingtalk.global.R",
+                )
+            ) {
+                return true
+            }
+            val rimetAppId = runCatching {
+                val bc = Class.forName("com.alibaba.android.rimet.BuildConfig", false, classLoader)
+                bc.getField("APPLICATION_ID").get(null) as? String
+            }.getOrNull()
+            return rimetAppId != null && isGlobalPackage(rimetAppId)
+        }
+
         internal fun rewriteGlobalScanLoginUrl(url: String): String =
             url.replace(CN_LOGIN_HOST, GLOBAL_LOGIN_HOST)
 
@@ -105,6 +122,7 @@ internal class DingTalkHooker : AppHooker {
             hideOverlayMethod: Method?,
         ) {
             if (hideOverlayMethod == null) return
+            if (Modifier.isStatic(hideOverlayMethod.modifiers)) return
             val managerClass = hideOverlayMethod.declaringClass
             val managerInstance = receiver.javaClass.declaredFields
                 .firstOrNull { field ->
@@ -206,10 +224,8 @@ internal class DingTalkHooker : AppHooker {
         if (isIgnoredAuxProcess(processName)) {
             return
         }
-        val checkGlobalScanUrl =
-            isGlobalPackage(param.packageName) ||
-                !matchesPackageFamily(param.packageName, "com.alibaba.android.rimet")
         module.afterApplicationAttach(param.classLoader, TAG) { context ->
+            val checkGlobalScanUrl = isGlobalEdition(param.packageName, context.classLoader)
             val cache = DexMethodCache(module, context)
             val optionalFinders = linkedMapOf<String, DexKitBridge.() -> DexMethod?>(
                 KEY_SCAN_FLAG to {
@@ -246,6 +262,8 @@ internal class DingTalkHooker : AppHooker {
                             )
                             returnType(Void.TYPE)
                         }
+                    }.filter {
+                        !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers)
                     }.singleOrNull()?.toDexMethod()
                 },
                 KEY_THIRD_PARTY_SCAN to {

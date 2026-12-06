@@ -108,6 +108,7 @@ class HookEntranceTest {
         assertTrue(weWork.matchesPackage("com.tencent.wework.work"))
         assertTrue(weWork.matchesPackage("com.tencent.wework2"))
         assertFalse(weWork.matchesPackage("com.tencent.weworks"))
+        assertFalse(weWork.matchesPackage("com.tencent.weworklocal"))
         assertFalse(weWork.matchesPackage("com.airchina.wecompro"))
 
         val xhs = XhsHooker()
@@ -131,6 +132,8 @@ class HookEntranceTest {
         val customWeWork = CustomWeWorkHooker()
         assertTrue(customWeWork.matchesPackage("com.airchina.wecompro"))
         assertTrue(customWeWork.matchesPackage("com.airchina.wecompro.clone"))
+        assertTrue(customWeWork.matchesPackage("com.tencent.weworklocal"))
+        assertTrue(customWeWork.matchesPackage("com.tencent.weworklocal.clone"))
         assertFalse(customWeWork.matchesPackage("com.tencent.wework"))
     }
 
@@ -150,6 +153,12 @@ class HookEntranceTest {
             SyntheticClassLoader("com.tencent.wework.common.utils.WwUtil"),
         )
         assertTrue(entrance.findHooker(oemParam) is CustomWeWorkHooker)
+
+        val weWorkLocalParam = fakePackageParam(
+            "com.tencent.weworklocal",
+            SyntheticClassLoader("com.tencent.wework.common.utils.WwUtil"),
+        )
+        assertTrue(entrance.findHooker(weWorkLocalParam) is CustomWeWorkHooker)
 
         // Completely renamed third-party clones resolve via Pass 2 feature classes.
         assertTrue(

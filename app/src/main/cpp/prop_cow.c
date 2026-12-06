@@ -247,21 +247,20 @@ static cow_result_t override_property_cow(
     }
 
     const uint32_t *serial_ro = (const uint32_t *)pi_addr;
-    uint32_t old_serial = __atomic_load_n(serial_ro, __ATOMIC_ACQUIRE);
-    if ((old_serial & 1u) != 0u || (old_serial & IMPAD_PROP_LONG_FLAG) != 0u) {
-        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "unsupported serial 0x%x for %s", old_serial, name);
+    uint32_t s1 = __atomic_load_n(serial_ro, __ATOMIC_ACQUIRE);
+    if ((s1 & 1u) != 0u || (s1 & IMPAD_PROP_LONG_FLAG) != 0u) {
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "unsupported serial 0x%x for %s", s1, name);
         return COW_FAILED;
     }
 
     char cur_val[IMPAD_PROP_VALUE_MAX + 1];
     memcpy(cur_val, pi_bytes + 4, IMPAD_PROP_VALUE_MAX);
     cur_val[IMPAD_PROP_VALUE_MAX] = '\0';
-    if (already_ok(cur_val)) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    uint32_t s2 = __atomic_load_n(serial_ro, __ATOMIC_ACQUIRE);
+    if (s1 == s2 && already_ok(cur_val)) {
         return COW_ALREADY_SATISFIED;
     }
-
-    uint32_t next_counter = ((old_serial & 0xFFFFu) + 2u) & 0xFFFEu;
-    uint32_t new_serial = ((uint32_t)new_len << 24) | next_counter;
 
     if (vma.is_shared) {
         if ((sizeof(off_t) == 4 && vma.offset > (uint64_t)LONG_MAX) ||
@@ -295,6 +294,15 @@ static cow_result_t override_property_cow(
     }
 
     uint32_t *serial_mut = (uint32_t *)pi_addr;
+    uint32_t old_serial = __atomic_load_n(serial_mut, __ATOMIC_ACQUIRE);
+    if ((old_serial & 1u) != 0u || (old_serial & IMPAD_PROP_LONG_FLAG) != 0u) {
+        (void)mprotect((void *)vma.start, (size_t)vma_len, PROT_READ);
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "post-remap unsupported serial 0x%x for %s", old_serial, name);
+        return COW_FAILED;
+    }
+    uint32_t next_counter = ((old_serial & 0xFFFFu) + 2u) & 0xFFFEu;
+    uint32_t new_serial = ((uint32_t)new_len << 24) | next_counter;
+
     __atomic_store_n(serial_mut, old_serial | 1u, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 

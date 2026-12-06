@@ -35,11 +35,13 @@ interface IHookBridge {
 
     fun hookMethod(member: Member, callback: IMemberHookCallback, priority: Int): MemberUnhookHandle
 
+    fun isHooked(member: Member): Boolean = true
+
     fun deoptimize(executable: Executable): Boolean
 
     fun invokeOriginalMethod(method: Method, thisObject: Any?, args: Array<Any?>): Any?
 
     fun <T> invokeOriginalConstructor(ctor: Constructor<T?>, thisObject: T, args: Array<Any?>)
 
-    fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any): T
+    fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T
 }

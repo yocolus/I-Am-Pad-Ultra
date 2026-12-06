@@ -15,11 +15,11 @@ pub mod trampoline;
 
 use crate::art::trampoline::TrampolinePool;
 use crate::{loge, logi, logw};
-use jni::sys::{JNI_FALSE, JNIEnv as RawJNIEnv, jclass, jfieldID, jmethodID, jobject};
+use jni::sys::{JNI_FALSE, JNIEnv as RawJNIEnv, jboolean, jclass, jfieldID, jmethodID, jobject};
 use libc::c_int;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 // ── acc_flags constants (matching ART source) ────────────────────────────────────────
@@ -66,7 +66,11 @@ static G_SET_DEX_FILE_TRUSTED_METHOD: AtomicUsize = AtomicUsize::new(0);
 static G_RUNTIME_INSTANCE: AtomicUsize = AtomicUsize::new(0); // Runtime::instance_ (void**)
 static G_SET_RUNTIME_DEBUG_STATE: AtomicUsize = AtomicUsize::new(0); // SetRuntimeDebugState
 static G_SET_JAVA_DEBUGGABLE: AtomicUsize = AtomicUsize::new(0); // SetJavaDebuggable
-static G_IS_JAVA_DEBUGGABLE: AtomicUsize = AtomicUsize::new(0); // IsJavaDebuggable
+static G_IS_JAVA_DEBUGGABLE: AtomicUsize = AtomicUsize::new(0); // Runtime::IsJavaDebuggable (if exported)
+static G_VMRUNTIME_IS_JAVA_DEBUGGABLE: AtomicUsize = AtomicUsize::new(0); // VMRuntime_isJavaDebuggable
+static G_VMRUNTIME_GET_RUNTIME_METHOD: AtomicUsize = AtomicUsize::new(0); // VMRuntime.getRuntime()
+static G_VMRUNTIME_IS_DEBUGGABLE_METHOD: AtomicUsize = AtomicUsize::new(0); // VMRuntime.isJavaDebuggable()
+static G_API_LEVEL: AtomicU32 = AtomicU32::new(0);
 static G_QUICK_TO_INTERP_BRIDGE: AtomicUsize = AtomicUsize::new(0); // art_quick_to_interpreter_bridge
 static G_DEOPT_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
 static G_INIT_LOCK: Mutex<()> = Mutex::new(());
@@ -451,6 +455,50 @@ unsafe fn resolve_dex_file_set_trusted_method(env: *mut RawJNIEnv) -> jmethodID 
     mid
 }
 
+/// Resolve VMRuntime.getRuntime() and VMRuntime.isJavaDebuggable() jmethodIDs as fallback
+/// when native VMRuntime_isJavaDebuggable / Runtime::IsJavaDebuggable symbols are unavailable.
+unsafe fn resolve_vmruntime_debuggable_methods(env: *mut RawJNIEnv) -> (jmethodID, jmethodID) {
+    let fns = *env;
+    let cls = ((*fns).v1_6.FindClass)(env, c"dalvik/system/VMRuntime".as_ptr());
+    if cls.is_null() {
+        ((*fns).v1_6.ExceptionClear)(env);
+        return (std::ptr::null_mut(), std::ptr::null_mut());
+    }
+    let get_rt = ((*fns).v1_6.GetStaticMethodID)(
+        env,
+        cls,
+        c"getRuntime".as_ptr(),
+        c"()Ldalvik/system/VMRuntime;".as_ptr(),
+    );
+    if get_rt.is_null() {
+        ((*fns).v1_6.ExceptionClear)(env);
+        ((*fns).v1_6.DeleteLocalRef)(env, cls);
+        return (std::ptr::null_mut(), std::ptr::null_mut());
+    }
+    let is_dbg = ((*fns).v1_6.GetMethodID)(
+        env,
+        cls,
+        c"isJavaDebuggable".as_ptr(),
+        c"()Z".as_ptr(),
+    );
+    if is_dbg.is_null() {
+        ((*fns).v1_6.ExceptionClear)(env);
+        ((*fns).v1_6.DeleteLocalRef)(env, cls);
+        return (std::ptr::null_mut(), std::ptr::null_mut());
+    }
+    ((*fns).v1_6.DeleteLocalRef)(env, cls);
+    (get_rt, is_dbg)
+}
+
+fn cached_api_level() -> u32 {
+    let cached = G_API_LEVEL.load(Ordering::Acquire);
+    if cached > 0 {
+        cached
+    } else {
+        layout::android_api_level()
+    }
+}
+
 fn has_dex_file_trust_backend() -> bool {
     G_SET_DEX_FILE_TRUSTED.load(Ordering::Relaxed) != 0
         || G_SET_DEX_FILE_TRUSTED_METHOD.load(Ordering::Relaxed) != 0
@@ -632,6 +680,7 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
     };
 
     // Commit global state
+    G_API_LEVEL.store(api, Ordering::Release);
     G_ART_METHOD_SIZE.store(method_size, Ordering::Release);
     G_ENTRY_POINT_OFFSET.store(entry_point_offset, Ordering::Release);
     G_ACCESS_FLAGS_OFFSET.store(access_flags_offset, Ordering::Release);
@@ -647,7 +696,7 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
     }
     if set_trusted != 0 {
         G_SET_DEX_FILE_TRUSTED.store(set_trusted, Ordering::Release);
-    } else {
+    } else if api >= 28 {
         G_SET_DEX_FILE_TRUSTED_METHOD.store(set_trusted_method, Ordering::Release);
         logw!("Zygisk: DexFile_setTrusted symbol unavailable; using registered JNI method");
     }
@@ -658,6 +707,10 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
         false,
     );
     let set_java_debuggable = resolve("_ZN3art7Runtime17SetJavaDebuggableEb", false);
+    let vmruntime_is_java_debuggable = resolve(
+        "_ZN3artL26VMRuntime_isJavaDebuggableEP7_JNIEnvP8_jobject",
+        true,
+    );
     let is_java_debuggable = resolve("_ZNK3art7Runtime16IsJavaDebuggableEv", false);
     if runtime_instance != 0 {
         G_RUNTIME_INSTANCE.store(runtime_instance, Ordering::Release);
@@ -668,8 +721,18 @@ pub fn init(env: *mut RawJNIEnv) -> bool {
     if set_java_debuggable != 0 {
         G_SET_JAVA_DEBUGGABLE.store(set_java_debuggable, Ordering::Release);
     }
+    if vmruntime_is_java_debuggable != 0 {
+        G_VMRUNTIME_IS_JAVA_DEBUGGABLE.store(vmruntime_is_java_debuggable, Ordering::Release);
+    }
     if is_java_debuggable != 0 {
         G_IS_JAVA_DEBUGGABLE.store(is_java_debuggable, Ordering::Release);
+    }
+    if api >= 28 && vmruntime_is_java_debuggable == 0 && is_java_debuggable == 0 {
+        let (get_rt_mid, is_dbg_mid) = unsafe { resolve_vmruntime_debuggable_methods(env) };
+        if !get_rt_mid.is_null() && !is_dbg_mid.is_null() {
+            G_VMRUNTIME_GET_RUNTIME_METHOD.store(get_rt_mid as usize, Ordering::Release);
+            G_VMRUNTIME_IS_DEBUGGABLE_METHOD.store(is_dbg_mid as usize, Ordering::Release);
+        }
     }
     if runtime_instance == 0 || (set_runtime_debug_state == 0 && set_java_debuggable == 0) {
         logw!("Zygisk: Runtime::instance_ or SetRuntimeDebugState unavailable");
@@ -1140,7 +1203,53 @@ unsafe fn resolve_debug_state_layout() -> (usize, usize) {
     (new_offset, new_width)
 }
 
-unsafe fn enter_trust_debug_state() -> TrustDebugGuard {
+unsafe fn is_runtime_java_debuggable(env: *mut RawJNIEnv, runtime: *const std::ffi::c_void) -> bool {
+    let vmrt_sym = G_VMRUNTIME_IS_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
+    if vmrt_sym != 0 {
+        let f: unsafe extern "C" fn(*mut RawJNIEnv, jobject) -> jboolean =
+            std::mem::transmute(vmrt_sym);
+        return f(env, std::ptr::null_mut()) != JNI_FALSE;
+    }
+
+    let is_dbgbl = G_IS_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
+    if is_dbgbl != 0 {
+        let f: unsafe extern "C" fn(*const std::ffi::c_void) -> bool =
+            std::mem::transmute(is_dbgbl);
+        return f(runtime);
+    }
+
+    let get_rt_mid = G_VMRUNTIME_GET_RUNTIME_METHOD.load(Ordering::Relaxed) as jmethodID;
+    let is_dbg_mid = G_VMRUNTIME_IS_DEBUGGABLE_METHOD.load(Ordering::Relaxed) as jmethodID;
+    if !env.is_null() && !get_rt_mid.is_null() && !is_dbg_mid.is_null() {
+        let fns = *env;
+        let cls = ((*fns).v1_6.FindClass)(env, c"dalvik/system/VMRuntime".as_ptr());
+        if cls.is_null() {
+            ((*fns).v1_6.ExceptionClear)(env);
+            return false;
+        }
+        let rt_obj = ((*fns).v1_6.CallStaticObjectMethod)(env, cls, get_rt_mid);
+        if ((*fns).v1_6.ExceptionCheck)(env) != JNI_FALSE || rt_obj.is_null() {
+            ((*fns).v1_6.ExceptionClear)(env);
+            if !rt_obj.is_null() {
+                ((*fns).v1_6.DeleteLocalRef)(env, rt_obj);
+            }
+            ((*fns).v1_6.DeleteLocalRef)(env, cls);
+            return false;
+        }
+        let res = ((*fns).v1_6.CallBooleanMethod)(env, rt_obj, is_dbg_mid);
+        let ok = ((*fns).v1_6.ExceptionCheck)(env) == JNI_FALSE;
+        if !ok {
+            ((*fns).v1_6.ExceptionClear)(env);
+        }
+        ((*fns).v1_6.DeleteLocalRef)(env, rt_obj);
+        ((*fns).v1_6.DeleteLocalRef)(env, cls);
+        return ok && res != JNI_FALSE;
+    }
+
+    false
+}
+
+unsafe fn enter_trust_debug_state(env: *mut RawJNIEnv) -> TrustDebugGuard {
     let instance_ptr = G_RUNTIME_INSTANCE.load(Ordering::Relaxed);
     if instance_ptr == 0 {
         return TrustDebugGuard::None;
@@ -1191,12 +1300,8 @@ unsafe fn enter_trust_debug_state() -> TrustDebugGuard {
         }
     }
 
-    let is_dbgbl = G_IS_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
-    if is_dbgbl != 0 {
-        let f: unsafe extern "C" fn(*const std::ffi::c_void) -> bool = std::mem::transmute(is_dbgbl);
-        if f(runtime) {
-            return TrustDebugGuard::None;
-        }
+    if is_runtime_java_debuggable(env, runtime) {
+        return TrustDebugGuard::None;
     }
 
     let set_dbgbl = G_SET_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
@@ -1247,7 +1352,7 @@ pub fn trust_dex_file(env: *mut RawJNIEnv, dex_file: jobject) -> bool {
     if !is_initialized() || env.is_null() || dex_file.is_null() {
         return false;
     }
-    if layout::android_api_level() < 28 {
+    if cached_api_level() < 28 {
         return true;
     }
     if !has_dex_file_trust_backend() {
@@ -1287,7 +1392,7 @@ pub fn trust_dex_file(env: *mut RawJNIEnv, dex_file: jobject) -> bool {
         }
         // Call DexFile_setTrusted with debug state toggle serialized across threads
         let _debug_guard = G_TRUST_DEBUG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_debug_state = enter_trust_debug_state();
+        let prev_debug_state = enter_trust_debug_state(env);
         let sym_fn = G_SET_DEX_FILE_TRUSTED.load(Ordering::Relaxed);
         if sym_fn != 0 {
             type SetTrustedFn = unsafe extern "C" fn(*mut RawJNIEnv, jclass, jobject);
@@ -1315,7 +1420,7 @@ pub fn trust_class_loader(env: *mut RawJNIEnv, class_loader: jobject) -> bool {
     if !is_initialized() || env.is_null() || class_loader.is_null() {
         return false;
     }
-    if layout::android_api_level() < 28 {
+    if cached_api_level() < 28 {
         return true;
     }
     if !has_dex_file_trust_backend() {

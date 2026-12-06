@@ -497,9 +497,35 @@ internal class WeChatHooker : AppHooker {
         ) -> Boolean,
     ) {
         val gate = HookInstallGate()
+        val handlesLock = Any()
+        val startupHandles = java.util.concurrent.CopyOnWriteArrayList<XposedInterface.HookHandle>()
+        val unhookStartupHandles = {
+            val toUnhook = ArrayList<XposedInterface.HookHandle>()
+            synchronized(handlesLock) {
+                toUnhook.addAll(startupHandles)
+                startupHandles.clear()
+            }
+            toUnhook.forEach { handle -> runCatching { handle.unhook() } }
+        }
+        val registerStartupHandle: (XposedInterface.HookHandle) -> Unit = { handle ->
+            var unhookNow = false
+            synchronized(handlesLock) {
+                if (gate.isInstalled) {
+                    unhookNow = true
+                } else {
+                    startupHandles.add(handle)
+                }
+            }
+            if (unhookNow) {
+                runCatching { handle.unhook() }
+            }
+        }
         val tryRun: (Context, ClassLoader, Boolean, Boolean) -> Unit = { context, classLoader, isEarlyAttempt, refreshDeviceType ->
             gate.tryInstall {
                 action(context, classLoader, isEarlyAttempt, refreshDeviceType)
+            }
+            if (gate.isInstalled) {
+                unhookStartupHandles()
             }
         }
 
@@ -514,7 +540,7 @@ internal class WeChatHooker : AppHooker {
             val tinkerAttach = findTinkerAttachMethod(tinkerApplicationClass)
             if (tinkerAttach != null) {
                 runCatching {
-                    module.hook(tinkerAttach)
+                    val handle = module.hook(tinkerAttach)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                         .intercept { chain ->
                             val result = chain.proceed()
@@ -528,6 +554,7 @@ internal class WeChatHooker : AppHooker {
                             }
                             result
                         }
+                    registerStartupHandle(handle)
                 }.onFailure {
                     module.log(Log.WARN, TAG, "TinkerApplication.onBaseContextAttached hook failed: ${it.message}")
                 }
@@ -536,7 +563,7 @@ internal class WeChatHooker : AppHooker {
             val createInlineFence = findMethodInHierarchy(tinkerApplicationClass, "createInlineFence")
             if (createInlineFence != null) {
                 runCatching {
-                    module.hook(createInlineFence)
+                    val handle = module.hook(createInlineFence)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                         .intercept { chain ->
                             if (!gate.isInstalled) {
@@ -549,6 +576,7 @@ internal class WeChatHooker : AppHooker {
                             }
                             chain.proceed()
                         }
+                    registerStartupHandle(handle)
                 }.onFailure {
                     module.log(Log.WARN, TAG, "TinkerApplication.createInlineFence hook failed: ${it.message}")
                 }
@@ -557,7 +585,7 @@ internal class WeChatHooker : AppHooker {
             val createDelegate = findMethodInHierarchy(tinkerApplicationClass, "createDelegate")
             if (createDelegate != null) {
                 runCatching {
-                    module.hook(createDelegate)
+                    val handle = module.hook(createDelegate)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                         .intercept { chain ->
                             val delegate = chain.proceed()
@@ -571,6 +599,7 @@ internal class WeChatHooker : AppHooker {
                             }
                             delegate
                         }
+                    registerStartupHandle(handle)
                 }.onFailure {
                     module.log(Log.WARN, TAG, "TinkerApplication.createDelegate hook failed: ${it.message}")
                 }
@@ -584,7 +613,7 @@ internal class WeChatHooker : AppHooker {
             )
             if (appLikeAttach != null) {
                 runCatching {
-                    module.hook(appLikeAttach)
+                    val handle = module.hook(appLikeAttach)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                         .intercept { chain ->
                             if (!gate.isInstalled) {
@@ -600,6 +629,7 @@ internal class WeChatHooker : AppHooker {
                             }
                             chain.proceed()
                         }
+                    registerStartupHandle(handle)
                 }.onFailure {
                     module.log(
                         Log.WARN,
@@ -614,7 +644,7 @@ internal class WeChatHooker : AppHooker {
                     "attachBaseContext",
                     Context::class.java,
                 ).apply { isAccessible = true }
-                module.hook(attachBaseContext)
+                val handle = module.hook(attachBaseContext)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept { chain ->
                         val result = chain.proceed()
@@ -624,6 +654,7 @@ internal class WeChatHooker : AppHooker {
                         }
                         result
                     }
+                registerStartupHandle(handle)
             }.onFailure {
                 module.log(Log.WARN, TAG, "ContextWrapper.attachBaseContext hook failed: ${it.message}")
             }
@@ -634,7 +665,7 @@ internal class WeChatHooker : AppHooker {
                 "callApplicationOnCreate",
                 Application::class.java,
             ).apply { isAccessible = true }
-            module.hook(callApplicationOnCreate)
+            val handle = module.hook(callApplicationOnCreate)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
                     if (!gate.isInstalled) {
@@ -645,6 +676,7 @@ internal class WeChatHooker : AppHooker {
                     }
                     chain.proceed()
                 }
+            registerStartupHandle(handle)
         }.onFailure {
             module.log(Log.WARN, TAG, "Instrumentation.callApplicationOnCreate hook failed: ${it.message}")
         }

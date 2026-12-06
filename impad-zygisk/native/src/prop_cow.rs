@@ -148,29 +148,22 @@ mod android_impl {
         }
 
         let serial_ptr = pi as *const AtomicU32;
-        let old_serial = (*serial_ptr).load(Ordering::Acquire);
-        if (old_serial & 1) != 0 || (old_serial & PROP_LONG_FLAG) != 0 {
-            loge!(
-                "PropCow: unsupported serial state {old_serial:#x} for {:?}",
-                name
-            );
+        let s1 = (*serial_ptr).load(Ordering::Acquire);
+        if (s1 & 1) != 0 || (s1 & PROP_LONG_FLAG) != 0 {
+            loge!("PropCow: unsupported serial state {s1:#x} for {:?}", name);
             return CowOverrideResult::Failed;
         }
 
-        let cur_buf = std::slice::from_raw_parts((pi as *const u8).add(4), PROP_VALUE_MAX);
-        if let Ok(cur_str) = std::str::from_utf8(c_str_prefix(cur_buf))
+        let mut cur_buf = [0u8; PROP_VALUE_MAX];
+        std::ptr::copy_nonoverlapping((pi as *const u8).add(4), cur_buf.as_mut_ptr(), PROP_VALUE_MAX);
+        std::sync::atomic::fence(Ordering::Acquire);
+        let s2 = (*serial_ptr).load(Ordering::Acquire);
+        if s1 == s2
+            && let Ok(cur_str) = std::str::from_utf8(c_str_prefix(&cur_buf))
             && already_ok(cur_str)
         {
             return CowOverrideResult::AlreadySatisfied;
         }
-
-        let Some(new_serial) = compute_next_serial(old_serial, new_value.len()) else {
-            loge!(
-                "PropCow: failed to compute next serial from {old_serial:#x} for {:?}",
-                name
-            );
-            return CowOverrideResult::Failed;
-        };
 
         if vma.is_shared {
             let Ok(path_c) = CString::new(vma.path.as_str()) else {
@@ -219,6 +212,25 @@ mod android_impl {
             );
             return CowOverrideResult::Failed;
         }
+
+        // Re-read serial from the now-private writable page before computing new_serial.
+        let old_serial = (*serial_ptr).load(Ordering::Acquire);
+        if (old_serial & 1) != 0 || (old_serial & PROP_LONG_FLAG) != 0 {
+            let _ = libc::mprotect(vma.start as *mut c_void, vma_len, libc::PROT_READ);
+            loge!(
+                "PropCow: post-remap unsupported serial state {old_serial:#x} for {:?}",
+                name
+            );
+            return CowOverrideResult::Failed;
+        }
+        let Some(new_serial) = compute_next_serial(old_serial, new_value.len()) else {
+            let _ = libc::mprotect(vma.start as *mut c_void, vma_len, libc::PROT_READ);
+            loge!(
+                "PropCow: failed to compute next serial from {old_serial:#x} for {:?}",
+                name
+            );
+            return CowOverrideResult::Failed;
+        };
 
         (*serial_ptr).store(old_serial | 1, Ordering::Release);
         std::sync::atomic::fence(Ordering::SeqCst);

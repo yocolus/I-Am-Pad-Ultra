@@ -1,10 +1,15 @@
 package io.github.ezta23x.impadultra.zygisk
 
+import android.content.pm.ApplicationInfo
 import io.github.ezta23x.impadultra.bridge.IHookBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Constructor
+import java.lang.reflect.Executable
+import java.lang.reflect.Member
+import java.lang.reflect.Method
 
 class ArtHookBridgeFixTest {
 
@@ -157,6 +162,53 @@ class ArtHookBridgeFixTest {
         } finally {
             ArtHookBridgeRuntime.unregister(boolHookId)
             ArtHookBridgeRuntime.unregister(intHookId)
+        }
+    }
+
+    @Test
+    fun activateOnce_removesPackageWhenStartReturnsFalse_allowingRetryToSucceed() {
+        val noopBridge = object : IHookBridge {
+            override fun hookMethod(
+                member: Member,
+                callback: IHookBridge.IMemberHookCallback,
+                priority: Int,
+            ): IHookBridge.MemberUnhookHandle = object : IHookBridge.MemberUnhookHandle {
+                override fun unhook() = Unit
+            }
+            override fun deoptimize(executable: Executable): Boolean = false
+            override fun invokeOriginalMethod(method: Method, thisObject: Any?, args: Array<Any?>): Any? = null
+            override fun <T> invokeOriginalConstructor(ctor: Constructor<T?>, thisObject: T, args: Array<Any?>) = Unit
+            override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T {
+                throw UnsupportedOperationException()
+            }
+        }
+        val embedded = EmbeddedXposedInterface(noopBridge)
+        val appInfo = ApplicationInfo().apply { packageName = "com.example.retry" }
+        val loader = ArtHookBridgeFixTest::class.java.classLoader!!
+        var attempts = 0
+
+        ZygiskEntry.resetForTesting()
+        try {
+            ZygiskEntry.activateOnce(embedded, appInfo, loader, "com.example.retry", "com.example.retry", false) { _, _, _, _, _ ->
+                attempts++
+                false
+            }
+            assertEquals(1, attempts)
+
+            ZygiskEntry.activateOnce(embedded, appInfo, loader, "com.example.retry", "com.example.retry", false) { _, _, _, _, _ ->
+                attempts++
+                true
+            }
+            assertEquals(2, attempts)
+
+            // Once activation succeeds, further invocations for the same package are deduplicated.
+            ZygiskEntry.activateOnce(embedded, appInfo, loader, "com.example.retry", "com.example.retry", false) { _, _, _, _, _ ->
+                attempts++
+                true
+            }
+            assertEquals(2, attempts)
+        } finally {
+            ZygiskEntry.resetForTesting()
         }
     }
 }

@@ -16,6 +16,7 @@ import io.github.ezta23x.impadultra.bridge.IHookBridge.MemberUnhookHandle
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Member
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -105,6 +106,9 @@ class ArtHookBridge : IHookBridge {
         return if (targetArt == 0L) false else nativeDeoptimizeMethod(targetArt)
     }
 
+    override fun isHooked(member: Member): Boolean =
+        ArtHookBridgeRuntime.getHookId(member) != null
+
     override fun invokeOriginalMethod(method: Method, thisObject: Any?, args: Array<Any?>): Any? =
         ArtHookBridgeRuntime.invokeOriginal(method, thisObject, args)
 
@@ -112,16 +116,20 @@ class ArtHookBridge : IHookBridge {
         ArtHookBridgeRuntime.invokeOriginal(ctor, thisObject, args)
     }
 
-    override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any): T {
+    override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T {
         if (ArtHookBridgeRuntime.getHookId(constructor) == null) {
+            constructor.isAccessible = true
             @Suppress("UNCHECKED_CAST")
-            return constructor.newInstance(*args) as T
+            return try {
+                constructor.newInstance(*args) as T
+            } catch (e: InvocationTargetException) {
+                throw e.targetException ?: e
+            }
         }
 
         @Suppress("UNCHECKED_CAST")
         val instance = nativeAllocateInstance(constructor.declaringClass) as T
-        val originArgs = arrayOfNulls<Any>(args.size)
-        args.copyInto(originArgs)
+        val originArgs = arrayOf(*args)
         ArtHookBridgeRuntime.invokeOriginal(constructor, instance, originArgs)
         return instance
     }

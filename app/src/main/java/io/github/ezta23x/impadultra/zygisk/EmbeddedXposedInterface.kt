@@ -9,6 +9,7 @@ import io.github.ezta23x.impadultra.bridge.IHookBridge
 import io.github.libxposed.api.XposedInterface
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.InvocationTargetException
@@ -31,6 +32,7 @@ class EmbeddedXposedInterface(
 
     companion object {
         internal const val DIAG_LOG_FILE_NAME = ".oat_profile_log"
+        internal const val DIAG_LOG_LOCK_FILE_NAME = ".oat_profile_log.lock"
         private const val MAX_DIAG_LOG_BYTES = 16 * 1024L
         private const val KEEP_DIAG_LOG_BYTES = 8 * 1024
         private val diagLock = Any()
@@ -76,40 +78,49 @@ class EmbeddedXposedInterface(
             synchronized(diagLock) {
                 val ts = diagDateFormat.format(Date())
                 val line = "$ts $level ${android.os.Process.myPid()}/$proc $resolvedTag: $cleanMsg\n"
-                if (file.isFile && file.length() > MAX_DIAG_LOG_BYTES) {
-                    val bytes = file.readBytes()
-                    val start = (bytes.size - KEEP_DIAG_LOG_BYTES).coerceAtLeast(0)
-                    var cut = start
-                    while (cut < bytes.size && bytes[cut] != '\n'.code.toByte()) {
-                        cut++
-                    }
-                    val trimmed = if (cut + 1 < bytes.size) {
-                        bytes.copyOfRange(cut + 1, bytes.size)
-                    } else {
-                        ByteArray(0)
-                    }
-                    @Suppress("DEPRECATION")
-                    val tid = Thread.currentThread().id
-                    val tmp = File(file.parentFile, "${file.name}.${android.os.Process.myPid()}.$tid.tmp")
-                    try {
-                        FileOutputStream(tmp, false).use { out ->
-                            out.write(trimmed)
-                            out.write(line.toByteArray(Charsets.UTF_8))
-                        }
-                        if (!tmp.renameTo(file)) {
-                            FileOutputStream(file, false).use { out ->
-                                out.write(trimmed)
+                val parentDir = file.parentFile
+                if (parentDir != null && !parentDir.exists()) {
+                    parentDir.mkdirs()
+                }
+                val lockFile = File(parentDir, DIAG_LOG_LOCK_FILE_NAME)
+                RandomAccessFile(lockFile, "rw").use { raf ->
+                    raf.channel.lock().use {
+                        if (file.isFile && file.length() > MAX_DIAG_LOG_BYTES) {
+                            val bytes = file.readBytes()
+                            val start = (bytes.size - KEEP_DIAG_LOG_BYTES).coerceAtLeast(0)
+                            var cut = start
+                            while (cut < bytes.size && bytes[cut] != '\n'.code.toByte()) {
+                                cut++
+                            }
+                            val trimmed = if (cut + 1 < bytes.size) {
+                                bytes.copyOfRange(cut + 1, bytes.size)
+                            } else {
+                                ByteArray(0)
+                            }
+                            @Suppress("DEPRECATION")
+                            val tid = Thread.currentThread().id
+                            val tmp = File(parentDir, "${file.name}.${android.os.Process.myPid()}.$tid.tmp")
+                            try {
+                                FileOutputStream(tmp, false).use { out ->
+                                    out.write(trimmed)
+                                    out.write(line.toByteArray(Charsets.UTF_8))
+                                }
+                                if (!tmp.renameTo(file)) {
+                                    FileOutputStream(file, false).use { out ->
+                                        out.write(trimmed)
+                                        out.write(line.toByteArray(Charsets.UTF_8))
+                                    }
+                                }
+                            } finally {
+                                if (tmp.exists()) {
+                                    tmp.delete()
+                                }
+                            }
+                        } else {
+                            FileOutputStream(file, true).use { out ->
                                 out.write(line.toByteArray(Charsets.UTF_8))
                             }
                         }
-                    } finally {
-                        if (tmp.exists()) {
-                            tmp.delete()
-                        }
-                    }
-                } else {
-                    FileOutputStream(file, true).use { out ->
-                        out.write(line.toByteArray(Charsets.UTF_8))
                     }
                 }
             }
@@ -373,29 +384,27 @@ private class EmbeddedMethodInvoker(
 
     override fun setType(p0: XposedInterface.Invoker.Type): EmbeddedMethodInvoker = this
 
-    @Suppress("UNCHECKED_CAST")
-    override fun invoke(p0: Any, vararg p1: Any): Any? =
-        invokeInternal(p0, p1 as Array<Any?>)
+    override fun invoke(p0: Any?, vararg p1: Any?): Any? =
+        invokeInternal(p0, arrayOf(*p1))
 
-    @Suppress("UNCHECKED_CAST")
-    override fun invokeSpecial(p0: Any, vararg p1: Any): Any? =
-        invokeInternal(p0, p1 as Array<Any?>)
+    override fun invokeSpecial(p0: Any, vararg p1: Any?): Any? =
+        invokeInternal(p0, arrayOf(*p1))
 
-    private fun invokeInternal(thisObject: Any?, args: Array<Any?>): Any? =
-        try {
-            bridge.invokeOriginalMethod(method, thisObject, args)
-        } catch (_: IllegalArgumentException) {
-            method.isAccessible = true
-            try {
-                if (Modifier.isStatic(method.modifiers)) {
-                    method.invoke(null, *args)
-                } else {
-                    method.invoke(thisObject, *args)
-                }
-            } catch (e: InvocationTargetException) {
-                throw e.targetException ?: e
-            }
+    private fun invokeInternal(thisObject: Any?, args: Array<Any?>): Any? {
+        if (bridge.isHooked(method)) {
+            return bridge.invokeOriginalMethod(method, thisObject, args)
         }
+        method.isAccessible = true
+        return try {
+            if (Modifier.isStatic(method.modifiers)) {
+                method.invoke(null, *args)
+            } else {
+                method.invoke(thisObject, *args)
+            }
+        } catch (e: InvocationTargetException) {
+            throw e.targetException ?: e
+        }
+    }
 }
 
 private class EmbeddedCtorInvoker(
@@ -406,26 +415,42 @@ private class EmbeddedCtorInvoker(
     override fun setType(p0: XposedInterface.Invoker.Type): XposedInterface.CtorInvoker<Any> = this
 
     @Suppress("UNCHECKED_CAST")
-    override fun invoke(p0: Any, vararg p1: Any): Any? {
-        val arr = p1 as Array<Any?>
-        bridge.invokeOriginalConstructor(constructor as Constructor<Any?>, p0, arr)
+    override fun invoke(p0: Any?, vararg p1: Any?): Any? {
+        val receiver = requireNotNull(p0) { "constructor receiver must not be null" }
+        if (!bridge.isHooked(constructor)) {
+            throw UnsupportedOperationException(
+                "embedded: cannot invoke unhooked constructor on existing instance: $constructor",
+            )
+        }
+        bridge.invokeOriginalConstructor(constructor as Constructor<Any?>, receiver, arrayOf(*p1))
         return null
     }
 
     @Suppress("UNCHECKED_CAST")
-    override fun invokeSpecial(p0: Any, vararg p1: Any): Any? {
-        val arr = p1 as Array<Any?>
-        bridge.invokeOriginalConstructor(constructor as Constructor<Any?>, p0, arr)
+    override fun invokeSpecial(p0: Any, vararg p1: Any?): Any? {
+        if (!bridge.isHooked(constructor)) {
+            throw UnsupportedOperationException(
+                "embedded: cannot invoke unhooked constructor on existing instance: $constructor",
+            )
+        }
+        bridge.invokeOriginalConstructor(constructor as Constructor<Any?>, p0, arrayOf(*p1))
         return null
     }
 
     @Suppress("UNCHECKED_CAST")
-    override fun newInstance(vararg p0: Any): Any {
-        return bridge.newInstanceOrigin(constructor as Constructor<Any?>, *p0)
+    override fun newInstance(vararg p0: Any?): Any {
+        if (!bridge.isHooked(constructor)) {
+            constructor.isAccessible = true
+            return try {
+                constructor.newInstance(*p0)!!
+            } catch (e: InvocationTargetException) {
+                throw e.targetException ?: e
+            }
+        }
+        return bridge.newInstanceOrigin(constructor as Constructor<Any?>, *p0)!!
     }
 
-    @Suppress("UNCHECKED_CAST")
-    override fun <U : Any> newInstanceSpecial(p0: Class<U>, vararg p1: Any): U {
-        return p0.cast(bridge.newInstanceOrigin(constructor as Constructor<Any?>, *p1))!!
+    override fun <U : Any> newInstanceSpecial(p0: Class<U>, vararg p1: Any?): U {
+        return p0.cast(newInstance(*p1))!!
     }
 }

@@ -28,11 +28,11 @@ ui_print "- Installing $SONAME $VERSION"
 support=false
 for abi in $SUPPORTED_ABIS
 do
-  if [ "$ARCH" == "$abi" ]; then
+  if [ "$ARCH" = "$abi" ]; then
     support=true
   fi
 done
-if [ "$support" == "false" ]; then
+if [ "$support" = "false" ]; then
   abort "! Unsupported platform: $ARCH"
 else
   ui_print "- Device platform: $ARCH"
@@ -60,10 +60,15 @@ if [ -n "$(getprop ro.product.cpu.abilist32)" ] || [ -n "$(getprop ro.system.pro
   HAS32BIT=true
 fi
 
+PACKAGE_HAS_ARM=false
+case " $SUPPORTED_ABIS " in
+  *" arm "*) PACKAGE_HAS_ARM=true ;;
+esac
+
 mkdir "$MODPATH/zygisk"
 
 if [ "$ARCH" = "arm64" ]; then
-  if [ "$HAS32BIT" = true ]; then
+  if [ "$HAS32BIT" = true ] && [ "$PACKAGE_HAS_ARM" = true ]; then
     extract "$ZIPFILE" "lib/armeabi-v7a/lib$SONAME.so" "$MODPATH/zygisk" true
     mv "$MODPATH/zygisk/lib$SONAME.so" "$MODPATH/zygisk/armeabi-v7a.so"
   fi
@@ -141,7 +146,7 @@ extract_payload_assets() {
     unzip -oj "$payload_apk" 'lib/arm64-v8a/libdexkit.so' -d "$installed_payload_dir" >&2 ||
       abort "! Unable to extract arm64 libdexkit.so"
     mv "$installed_payload_dir/libdexkit.so" "$installed_payload_dir/libdexkit64.so"
-    if [ "$HAS32BIT" = true ]; then
+    if [ "$HAS32BIT" = true ] && [ "$PACKAGE_HAS_ARM" = true ] && unzip -l "$payload_apk" 'lib/armeabi-v7a/libdexkit.so' >/dev/null 2>&1; then
       unzip -oj "$payload_apk" 'lib/armeabi-v7a/libdexkit.so' -d "$installed_payload_dir" >&2 ||
         abort "! Unable to extract arm32 libdexkit.so"
       mv "$installed_payload_dir/libdexkit.so" "$installed_payload_dir/libdexkit32.so"
@@ -197,13 +202,16 @@ init_default_scope() {
       )
     fi
 
-    matched=$(printf '%s\n' "$pkg_candidates" | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' | sort -u)
+    matched=$(
+      printf '%s\n' "$pkg_candidates" |
+        grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' |
+        grep -E '(^|[._])(com\.tencent\.mobileqq|com\.tencent\.tim|com\.tencent\.mm|com\.tencent\.wework|com\.tencent\.weworklocal|com\.alibaba\.android\.rimet|com\.alibaba\.dingtalk\.global|com\.xingin\.xhs|com\.xunmeng\.pinduoduo|com\.airchina\.wecompro|com\.zwfw\.YueZhengYi|com\.cscec\.portal|cn\.powerchina\.pact)($|[^A-Za-z])' |
+        sort -u
+    )
     for pkg in $matched; do
       [ "$pkg" = "io.github.ezta23x.impadultra" ] && continue
-      if printf '%s\n' "$pkg" | grep -Eq '(^|[._])(com\.tencent\.mobileqq|com\.tencent\.tim|com\.tencent\.mm|com\.tencent\.wework|com\.alibaba\.android\.rimet|com\.alibaba\.dingtalk\.global|com\.xingin\.xhs|com\.xunmeng\.pinduoduo|com\.airchina\.wecompro|com\.zwfw\.YueZhengYi|com\.cscec\.portal|cn\.powerchina\.pact)($|[^A-Za-z])'; then
-        printf '%s@%s\n' "$pkg" "$uid" >> "$out_conf"
-        count=$((count + 1))
-      fi
+      printf '%s@%s\n' "$pkg" "$uid" >> "$out_conf"
+      count=$((count + 1))
     done
   done
 
@@ -235,13 +243,13 @@ chmod 0644 "$PERSIST_SCOPE" 2>/dev/null || true
 DIAG_ON=false
 tr -d "\r" < "$MODPATH/scope.conf" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx '# @diag_log=1' 2>/dev/null && DIAG_ON=true
 
-for pkg in com.tencent.mm com.tencent.mobileqq com.tencent.tim com.tencent.wework com.alibaba.android.rimet com.alibaba.dingtalk.global com.airchina.wecompro com.zwfw.YueZhengYi cn.powerchina.pact com.cscec.portal com.xingin.xhs com.xunmeng.pinduoduo; do
+for pkg in com.tencent.mm com.tencent.mobileqq com.tencent.tim com.tencent.wework com.tencent.weworklocal com.alibaba.android.rimet com.alibaba.dingtalk.global com.airchina.wecompro com.zwfw.YueZhengYi cn.powerchina.pact com.cscec.portal com.xingin.xhs com.xunmeng.pinduoduo; do
   for cdir in /data/user/*/"$pkg"/code_cache; do
     [ -d "$cdir" ] || continue
     if [ "$DIAG_ON" = true ]; then
       rm -f "$cdir"/.oat_rt_*
     else
-      rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log
+      rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log "$cdir"/.oat_profile_log.lock
     fi
   done
 done

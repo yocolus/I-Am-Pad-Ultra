@@ -26,6 +26,7 @@ internal class CustomWeWorkHooker : AppHooker {
             "com.zwfw.YueZhengYi",
             "com.cscec.portal",
             "cn.powerchina.pact",
+            "com.tencent.weworklocal",
         )
     }
 
@@ -33,7 +34,10 @@ internal class CustomWeWorkHooker : AppHooker {
         customPackages.any { matchesPackageFamily(packageName, it) }
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
-        classLoader.hasAnyClass("com.tencent.wework.common.utils.WwUtil")
+        classLoader.hasAnyClass(
+            "com.tencent.wework.common.utils.WwUtil",
+            "com.tencent.weworklocal.foundation.impl.WeworkServiceImpl",
+        )
 
     override fun hook(
         module: XposedModule,
@@ -45,7 +49,7 @@ internal class CustomWeWorkHooker : AppHooker {
         }
         module.afterApplicationAttach(param.classLoader, TAG) { context ->
             val cache = DexMethodCache(module, context)
-            runCatching {
+            val wwUtilHooked = runCatching {
                 module.hookDexMethodToReturn(cache, "m_cw1", context.classLoader, true, protective = true) {
                     findMethod {
                         searchPackages("com.tencent.wework.common.utils")
@@ -62,10 +66,14 @@ internal class CustomWeWorkHooker : AppHooker {
                         }
                     }.single().toDexMethod()
                 }
-            }.onFailure { err ->
-                module.log(Log.WARN, TAG, "CustomWeWork WwUtil hook failed, trying WeworkServiceImpl: ${err.message}")
-                WeWorkHooker.hookServiceImpl(module, context.classLoader)
+                true
+            }.getOrElse { err ->
+                module.log(Log.WARN, TAG, "CustomWeWork WwUtil hook failed, falling back to WeworkServiceImpl: ${err.message}")
+                false
             }
+            // Also hook WeworkServiceImpl.isAndroidPad* (needed by WeWork Local independent-Pad QR
+            // getDeviceType() -> 0x00020003), and include isPad() as fallback if WwUtil lookup failed.
+            WeWorkHooker.hookServiceImpl(module, context.classLoader, includeIsPad = !wwUtilHooked)
         }
     }
 }

@@ -40,27 +40,40 @@ class EmbeddedXposedInterfaceTest {
             fun staticMethod(x: Int): String = "orig-$x"
 
             @JvmStatic
+            fun staticNullable(s: String?): String = "static-${s ?: "null"}"
+
+            @JvmStatic
             fun failingOriginal(): String {
                 throw IllegalArgumentException("host invalid state")
             }
         }
     }
 
+    @Suppress("unused")
+    private class PrivateCtorTarget private constructor(val label: String?)
+
     private class FakeHookBridge : IHookBridge {
         var lastCallback: IHookBridge.IMemberHookCallback? = null
         var originalCalled = false
         var originalCallCount = 0
+        var newInstanceOriginCount = 0
+        val hookedMembers = HashSet<Member>()
 
         override fun hookMethod(
             member: Member,
             callback: IHookBridge.IMemberHookCallback,
             priority: Int,
         ): IHookBridge.MemberUnhookHandle {
+            hookedMembers.add(member)
             lastCallback = callback
             return object : IHookBridge.MemberUnhookHandle {
-                override fun unhook() = Unit
+                override fun unhook() {
+                    hookedMembers.remove(member)
+                }
             }
         }
+
+        override fun isHooked(member: Member): Boolean = member in hookedMembers
 
         override fun deoptimize(executable: Executable): Boolean = false
 
@@ -79,8 +92,11 @@ class EmbeddedXposedInterfaceTest {
         }
 
         override fun <T> invokeOriginalConstructor(ctor: Constructor<T?>, thisObject: T, args: Array<Any?>) = Unit
-        override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any): T {
-            throw UnsupportedOperationException()
+        override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T {
+            newInstanceOriginCount++
+            constructor.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            return constructor.newInstance(*args) as T
         }
     }
 
@@ -287,5 +303,53 @@ class EmbeddedXposedInterfaceTest {
     fun hookClassInitializer_throwsUnsupportedOperation() {
         val xposed = EmbeddedXposedInterface(FakeHookBridge())
         xposed.hookClassInitializer(Target::class.java)
+    }
+
+    @Test
+    fun methodInvoker_hookedMethodThrowingIllegalArgumentException_propagatesOnceWithoutFallbackOrRecursion() {
+        val bridge = FakeHookBridge()
+        val xposed = EmbeddedXposedInterface(bridge)
+        val method = Target::class.java.getDeclaredMethod("failingOriginal")
+
+        xposed.hook(method).intercept { chain -> chain.proceed() }
+
+        val invoker = xposed.getInvoker(method)
+        val thrown = runCatching { invoker.invoke(null) }.exceptionOrNull()
+
+        assertEquals(1, bridge.originalCallCount)
+        assertTrue(thrown is IllegalArgumentException)
+        assertEquals("host invalid state", thrown?.message)
+    }
+
+    @Test
+    fun methodInvoker_unhookedStaticAndInstanceMethods_acceptNullReceiverAndNullArgs() {
+        val bridge = FakeHookBridge()
+        val xposed = EmbeddedXposedInterface(bridge)
+        val staticMethod = Target::class.java.getDeclaredMethod("staticNullable", String::class.java)
+        val instanceMethod = Target::class.java.getDeclaredMethod("voidMethod", String::class.java)
+
+        assertEquals("static-null", xposed.getInvoker(staticMethod).invoke(null, null))
+        assertEquals("static-hi", xposed.getInvoker(staticMethod).invoke(null, "hi"))
+
+        val target = Target()
+        assertNull(xposed.getInvoker(instanceMethod).invoke(target, null))
+        assertTrue(target.voidCalled)
+        assertEquals(0, bridge.originalCallCount)
+    }
+
+    @Test
+    fun ctorInvoker_unhookedAndHookedConstructors_instantiateCleanly() {
+        val bridge = FakeHookBridge()
+        val xposed = EmbeddedXposedInterface(bridge)
+        val ctor = PrivateCtorTarget::class.java.getDeclaredConstructor(String::class.java)
+
+        val unhookedInstance = xposed.getInvoker(ctor).newInstance(null)
+        assertNull(unhookedInstance.label)
+        assertEquals(0, bridge.newInstanceOriginCount)
+
+        xposed.hook(ctor).intercept { chain -> chain.proceed() }
+        val hookedInstance = xposed.getInvoker(ctor).newInstance("from-hooked")
+        assertEquals("from-hooked", hookedInstance.label)
+        assertEquals(1, bridge.newInstanceOriginCount)
     }
 }

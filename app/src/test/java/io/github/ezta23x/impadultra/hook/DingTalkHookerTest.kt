@@ -9,6 +9,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.InvocationTargetException
@@ -121,7 +123,7 @@ class DingTalkHookerTest {
 
         override fun <T> invokeOriginalConstructor(ctor: Constructor<T?>, thisObject: T, args: Array<Any?>) = Unit
 
-        override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any): T {
+        override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T {
             throw UnsupportedOperationException()
         }
     }
@@ -306,5 +308,58 @@ class DingTalkHookerTest {
         assertEquals("https://login.dingtalk.io/oauth2/pad_call_back.htm", globalParam.result)
         assertNull(nullParam.throwable)
         assertNull(nullParam.result)
+    }
+
+    private class SyntheticClassLoader(private val presentClasses: Set<String>) : ClassLoader(null) {
+        override fun findClass(name: String): Class<*> {
+            if (name !in presentClasses) {
+                throw ClassNotFoundException(name)
+            }
+            val bytes = minimalClassBytes(name)
+            return defineClass(name, bytes, 0, bytes.size)
+        }
+
+        private fun minimalClassBytes(binaryName: String): ByteArray {
+            val internalName = binaryName.replace('.', '/')
+            val out = ByteArrayOutputStream()
+            DataOutputStream(out).use { dos ->
+                dos.writeInt(0xCAFEBABE.toInt())
+                dos.writeShort(0) // minor
+                dos.writeShort(52) // major (Java 8)
+                dos.writeShort(5) // constant_pool_count (1..4)
+                dos.writeByte(7) // #1 Class this
+                dos.writeShort(2)
+                dos.writeByte(1) // #2 Utf8 internalName
+                dos.writeUTF(internalName)
+                dos.writeByte(7) // #3 Class super
+                dos.writeShort(4)
+                dos.writeByte(1) // #4 Utf8 java/lang/Object
+                dos.writeUTF("java/lang/Object")
+                dos.writeShort(0x0021) // public super
+                dos.writeShort(1) // this_class
+                dos.writeShort(3) // super_class
+                dos.writeShort(0) // interfaces_count
+                dos.writeShort(0) // fields_count
+                dos.writeShort(0) // methods_count
+                dos.writeShort(0) // attributes_count
+            }
+            return out.toByteArray()
+        }
+    }
+
+    @Test
+    fun isGlobalEdition_distinguishesRenamedDomesticCloneFromGlobalClone() {
+        val cnLoader = SyntheticClassLoader(setOf("com.alibaba.android.rimet.LauncherApplication"))
+        val globalLoader = SyntheticClassLoader(
+            setOf(
+                "com.alibaba.android.rimet.LauncherApplication",
+                "com.alibaba.dingtalk.global.BuildConfig",
+            ),
+        )
+
+        assertTrue(DingTalkHooker.isGlobalEdition("com.alibaba.dingtalk.global", cnLoader))
+        assertFalse(DingTalkHooker.isGlobalEdition("com.alibaba.android.rimet", globalLoader))
+        assertFalse(DingTalkHooker.isGlobalEdition("com.clone.dd", cnLoader))
+        assertTrue(DingTalkHooker.isGlobalEdition("com.clone.ddglobal", globalLoader))
     }
 }

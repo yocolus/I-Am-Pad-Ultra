@@ -957,6 +957,7 @@ mod tests {
         assert!(!matches_package_family("com.tencent.mms", "com.tencent.mm"));
         assert!(!matches_package_family("com.tencent.mmkv", "com.tencent.mm"));
         assert!(!matches_package_family("com.tencent.timer", "com.tencent.tim"));
+        assert!(!matches_package_family("com.tencent.weworklocal", "com.tencent.wework"));
         assert!(!matches_package_family("mycom.tencent.mm", "com.tencent.mm"));
     }
 
@@ -968,6 +969,8 @@ mod tests {
         assert!(uses_pad_prop_cow(infer_host_kind("com.arbitrary.app", Some("qq"))));
         assert!(!uses_pad_prop_cow(infer_host_kind("com.tencent.mm", None)));
         assert!(!uses_pad_prop_cow(infer_host_kind("com.tencent.wework", None)));
+        assert!(!host_uses_dexkit(infer_host_kind("com.tencent.wework", None)));
+        assert!(host_uses_dexkit(infer_host_kind("com.tencent.weworklocal", None)));
     }
 
     #[test]

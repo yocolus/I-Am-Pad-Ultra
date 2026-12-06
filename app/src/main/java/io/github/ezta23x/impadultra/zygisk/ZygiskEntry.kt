@@ -179,21 +179,32 @@ object ZygiskEntry {
         }
     }
 
-    private fun activateOnce(
+    @JvmStatic
+    internal fun resetForTesting() {
+        moduleStarted.set(false)
+        activatedPackages.clear()
+        hookedFactories.clear()
+    }
+
+    internal fun activateOnce(
         embedded: EmbeddedXposedInterface,
         ai: ApplicationInfo?,
         hostLoader: ClassLoader?,
         targetRoot: String,
         processName: String,
         diagLogEnabled: Boolean,
+        starter: (EmbeddedXposedInterface, ApplicationInfo, ClassLoader, String, Boolean) -> Boolean = ModuleActivator::start,
     ) {
         if (ai == null || hostLoader == null || ai.packageName != targetRoot) return
         if (!activatedPackages.add(targetRoot)) return
-        try {
-            ModuleActivator.start(embedded, ai, hostLoader, processName, diagLogEnabled)
+        val ok = try {
+            starter(embedded, ai, hostLoader, processName, diagLogEnabled)
         } catch (t: Throwable) {
-            activatedPackages.remove(targetRoot)
             Log.e(TAG, "activateOnce failed for $targetRoot", t)
+            false
+        }
+        if (!ok) {
+            activatedPackages.remove(targetRoot)
         }
     }
 

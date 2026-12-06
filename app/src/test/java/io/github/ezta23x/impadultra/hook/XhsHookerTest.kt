@@ -70,7 +70,7 @@ class XhsHookerTest {
 
         override fun <T> invokeOriginalConstructor(ctor: Constructor<T?>, thisObject: T, args: Array<Any?>) = Unit
 
-        override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any): T {
+        override fun <T> newInstanceOrigin(constructor: Constructor<T?>, vararg args: Any?): T {
             throw UnsupportedOperationException()
         }
     }

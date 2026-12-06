@@ -130,15 +130,17 @@ pub fn cleanup_legacy_code_cache(data_dir: &str) {
     }
 }
 
-/// Remove stale `.oat_profile_log` when persistent diagnostic logging is disabled.
+/// Remove stale `.oat_profile_log` and its lock file when persistent diagnostic logging is disabled.
 pub fn cleanup_diag_log(data_dir: &str) {
     if data_dir.is_empty() {
         return;
     }
-    let path = format!("{data_dir}/code_cache/.oat_profile_log");
-    if let Ok(cpath) = CString::new(path) {
-        unsafe {
-            libc::unlink(cpath.as_ptr());
+    for name in [".oat_profile_log", ".oat_profile_log.lock"] {
+        let path = format!("{data_dir}/code_cache/{name}");
+        if let Ok(cpath) = CString::new(path) {
+            unsafe {
+                libc::unlink(cpath.as_ptr());
+            }
         }
     }
 }

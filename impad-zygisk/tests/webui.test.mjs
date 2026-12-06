@@ -236,6 +236,7 @@ test("usesDexKitCache distinguishes DexKit hosts from no-cache hosts", async () 
   assert.equal(ui.ctx.usesDexKitCache("com.alibaba.dingtalk.global", ""), true);
   assert.equal(ui.ctx.usesDexKitCache("com.xunmeng.pinduoduo", ""), true);
   assert.equal(ui.ctx.usesDexKitCache("com.zwfw.YueZhengYi", ""), true);
+  assert.equal(ui.ctx.usesDexKitCache("com.tencent.weworklocal", ""), true);
   assert.equal(ui.ctx.usesDexKitCache("com.tencent.mobileqq", ""), false);
   assert.equal(ui.ctx.usesDexKitCache("com.tencent.tim", ""), false);
   assert.equal(ui.ctx.usesDexKitCache("com.tencent.wework", ""), false);
@@ -536,4 +537,13 @@ test("classifyKnown respects package boundaries and auto-prune preserves @all an
 
   assert.ok(prunedCmd.includes("com.tencent.mm@all"), "auto-prune should preserve @all entries");
   assert.ok(prunedCmd.includes(".tmp.$$"), "temp files should use $$ pid suffix");
+  assert.ok(prunedCmd.includes("trap cleanup_tmp EXIT"), "auto-prune should clean temp files on exit");
+
+  const knownApps = ui.evalExpr("KNOWN_APPS");
+  assert.equal(knownApps.length, 13);
+  const ccccEntry = knownApps.find((a) => a.pkg === "com.tencent.weworklocal");
+  assert.equal(ccccEntry?.pkg, "com.tencent.weworklocal");
+  assert.equal(ccccEntry?.name, "交建通");
+  assert.equal(ui.ctx.classifyKnown("com.tencent.weworklocal").fallbackName, "交建通");
+  assert.equal(ui.ctx.classifyKnown("com.tencent.weworklocal.clone").kind, "clone");
 });

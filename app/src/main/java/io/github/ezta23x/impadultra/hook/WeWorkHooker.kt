@@ -18,32 +18,42 @@ internal class WeWorkHooker : AppHooker {
 
     companion object {
         private const val TAG = "${BuildConfig.APPLICATION_ID}.WeWork"
+        private val SERVICE_IMPL_CLASSES = listOf(
+            "com.tencent.wework.foundation.impl.WeworkServiceImpl",
+            "com.tencent.weworklocal.foundation.impl.WeworkServiceImpl",
+        )
 
-        internal fun hookServiceImpl(module: XposedModule, classLoader: ClassLoader) {
-            val serviceImpl = "com.tencent.wework.foundation.impl.WeworkServiceImpl"
-                .toClassOrNull(classLoader)
-                ?: return
-
-            val methods = runCatching {
-                serviceImpl
-                    .resolve()
-                    .optional(true)
-                    .method {
-                        name { it.startsWith("isAndroidPad") }
-                        emptyParameters()
-                        returnType(Boolean::class)
-                    }.map { it.self }.filter {
-                        !Modifier.isAbstract(it.modifiers) &&
-                            !Modifier.isNative(it.modifiers) &&
-                            !it.isBridge &&
-                            !it.isSynthetic
-                    }
-            }.getOrDefault(emptyList())
-            module.hookAllToReturn(
-                methods = methods,
-                value = true,
-                protective = true,
-            )
+        internal fun hookServiceImpl(
+            module: XposedModule,
+            classLoader: ClassLoader,
+            includeIsPad: Boolean = false,
+        ): Int {
+            var hookedCount = 0
+            for (className in SERVICE_IMPL_CLASSES) {
+                val serviceImpl = className.toClassOrNull(classLoader) ?: continue
+                val methods = runCatching {
+                    serviceImpl
+                        .resolve()
+                        .optional(true)
+                        .method {
+                            name { it.startsWith("isAndroidPad") || (includeIsPad && it == "isPad") }
+                            emptyParameters()
+                            returnType(Boolean::class)
+                        }.map { it.self }.filter {
+                            !Modifier.isAbstract(it.modifiers) &&
+                                !Modifier.isNative(it.modifiers) &&
+                                !it.isBridge &&
+                                !it.isSynthetic
+                        }
+                }.getOrDefault(emptyList())
+                module.hookAllToReturn(
+                    methods = methods,
+                    value = true,
+                    protective = true,
+                )
+                hookedCount += methods.size
+            }
+            return hookedCount
         }
     }
 

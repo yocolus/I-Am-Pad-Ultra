@@ -15,13 +15,16 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
 
 private val IGNORED_AUX_PROCESS_PREFIXES = listOf(
     "gpu_process",
     "dex2oat",
+    "dexopt",
     "heap_analysis",
     "sandboxed_process",
+    "privileged_process",
+    "xweb_sandboxed_process",
+    "xweb_privileged_process",
     "normal_render_proc",
     "crash",
     "backtrace",

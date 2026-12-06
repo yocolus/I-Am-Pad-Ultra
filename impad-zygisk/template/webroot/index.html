@@ -438,6 +438,7 @@
       { pkg: "com.zwfw.YueZhengYi", name: "粤政易" },
       { pkg: "com.cscec.portal", name: "中建门户" },
       { pkg: "cn.powerchina.pact", name: "中电建" },
+      { pkg: "com.tencent.weworklocal", name: "交建通" },
     ];
 
     const KNOWN_MAP = new Map(KNOWN_APPS.map((app, index) => [app.pkg, { ...app, order: index }]));
@@ -454,6 +455,7 @@
       { needle: "com.zwfw.YueZhengYi", label: "粤政易", order: 9 },
       { needle: "com.cscec.portal", label: "中建门户", order: 10 },
       { needle: "cn.powerchina.pact", label: "中电建", order: 11 },
+      { needle: "com.tencent.weworklocal", label: "交建通", order: 12 },
     ];
 
     const SELF_PKG = "io.github.ezta23x.impadultra";
@@ -1349,6 +1351,8 @@
         const pruneLines = [
           'PERSIST="/data/adb/impad_ultra_scope.conf"',
           'TMP_PERSIST="/data/adb/.impad_ultra_scope.conf.tmp.$$"',
+          'cleanup_tmp() { rm -f "$TMP_PERSIST" /data/adb/modules/impad_ultra_zygisk/.scope.conf.tmp.$$ /data/adb/modules_update/impad_ultra_zygisk/.scope.conf.tmp.$$; }',
+          'trap cleanup_tmp EXIT',
           "printf '%s\\n' " + persistArgs.join(" ") + ' > "$TMP_PERSIST" || exit 1',
           'chown 0:0 "$TMP_PERSIST" 2>/dev/null || true',
           'chmod 0644 "$TMP_PERSIST"',
@@ -1460,6 +1464,8 @@
         const lines = [
           'PERSIST="/data/adb/impad_ultra_scope.conf"',
           'TMP_PERSIST="/data/adb/.impad_ultra_scope.conf.tmp.$$"',
+          'cleanup_tmp() { rm -f "$TMP_PERSIST" /data/adb/modules/impad_ultra_zygisk/.scope.conf.tmp.$$ /data/adb/modules_update/impad_ultra_zygisk/.scope.conf.tmp.$$; }',
+          'trap cleanup_tmp EXIT',
           "printf '%s\\n' " + printfArgs.join(" ") + ' > "$TMP_PERSIST" || exit 1',
         ];
 
@@ -1516,7 +1522,7 @@
             '  cdir="/data/user/$uid/$pkg/code_cache"',
             diagLogEnabled
               ? '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_rt_*'
-              : '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log',
+              : '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_rt_* "$cdir"/.oat_profile_log "$cdir"/.oat_profile_log.lock',
             "done"
           );
         }
@@ -1526,7 +1532,7 @@
             "for key in " + newlyDisabledKeys.join(" ") + "; do",
             '  pkg="${key%@*}"; uid="${key#*@}"',
             '  cdir="/data/user/$uid/$pkg/code_cache"',
-            '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_meta.lock "$cdir"/.oat_profile_log',
+            '  [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_meta.lock "$cdir"/.oat_profile_log "$cdir"/.oat_profile_log.lock',
             "done"
           );
         }

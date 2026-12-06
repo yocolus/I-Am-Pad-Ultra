@@ -17,7 +17,7 @@ Most mobile apps restrict an account to one phone while permitting a simultaneou
 
 - **Native Device Integrity**: None of the supported apps spoof `Build.MODEL` or device hardware identifiers, preserving native phone UI layouts and display density.
 - **Dual-Mode Architecture**: A single codebase powers both a frameworkless Zygisk module and an LSPosed module. Zygisk loads purely from memory and immediately unloads for non-target apps.
-- **Broad App & Clone Support**: Supports 12 mainstream and enterprise apps plus app clones, with independent per-user scope control for main and dual-app instances.
+- **Broad App & Clone Support**: Supports 13 mainstream and enterprise apps plus app clones, with independent per-user scope control for main and dual-app instances.
 - **Low Overhead & Cached Lookups**: QQ and TIM use a zero-hook path on mainstream devices; obfuscated targets are resolved via `DexKit` once and cached until app or hot-patch updates.
 
 ---
@@ -55,7 +55,7 @@ Download matching builds from [GitHub Releases](https://github.com/yocolus/I-Am-
 | **DingTalk** | `com.alibaba.android.rimet` / `com.alibaba.dingtalk.global` | `9.0.10` / `9.0.110` | Supports both Domestic and Global editions |
 | **Xiaohongshu** | `com.xingin.xhs` | `9.54.1` | Tablet co-login |
 | **Pinduoduo** | `com.xunmeng.pinduoduo` | `8.34.0` | Main process only |
-| **Enterprise Clients** | `com.airchina.wecompro` / `com.zwfw.YueZhengYi` / `com.cscec.portal` / `cn.powerchina.pact` | — | Air China WeCom, YueZhengYi, CSCEC Portal, PowerChina Pact |
+| **Enterprise Clients** | `com.airchina.wecompro` / `com.zwfw.YueZhengYi` / `com.cscec.portal` / `cn.powerchina.pact` / `com.tencent.weworklocal` | — | Air China WeCom, YueZhengYi, CSCEC Portal, PowerChina Pact, JiaojianTong (CCCC WeCom) |
 
 ---
 

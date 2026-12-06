@@ -16,14 +16,14 @@ if [ -f "$SCOPE_CONF" ]; then
     esac
     if [ "$uid_spec" = "all" ]; then
       for cdir in /data/user/[0-9]*/"$pkg"/code_cache; do
-        [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_meta.lock "$cdir"/.oat_profile_log
+        [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_meta.lock "$cdir"/.oat_profile_log "$cdir"/.oat_profile_log.lock
       done
     else
       case "$uid_spec" in
         ""|*[!0-9]*) continue ;;
       esac
       cdir="/data/user/${uid_spec}/${pkg}/code_cache"
-      [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_meta.lock "$cdir"/.oat_profile_log
+      [ -d "$cdir" ] && rm -f "$cdir"/.oat_profile_meta "$cdir"/.oat_profile_meta.lock "$cdir"/.oat_profile_log "$cdir"/.oat_profile_log.lock
     fi
   done < "$SCOPE_CONF"
 fi

@@ -1,6 +1,6 @@
 # I'm Pad Ultra — Zygisk 模块
 
-`io.github.ezta23x.impadultra` 的 Zygisk 原生注入实现，无需安装 LSPosed 框架即可运行全部 12 款支持应用及对应多开分身的平板协同登录逻辑。
+`io.github.ezta23x.impadultra` 的 Zygisk 原生注入实现，无需安装 LSPosed 框架即可运行全部 13 款支持应用及对应多开分身的平板协同登录逻辑。
 
 ## 运行流程
 
