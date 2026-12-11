@@ -61,7 +61,7 @@ Download matching builds from [GitHub Releases](https://github.com/yocolus/I-Am-
 | **DingTalk** | `com.alibaba.android.rimet` / `com.alibaba.dingtalk.global` | `9.0.10` / `9.0.110` | Supports both Domestic and Global editions |
 | **Xiaohongshu** | `com.xingin.xhs` | `9.54.1` | Tablet co-login |
 | **Pinduoduo** | `com.xunmeng.pinduoduo` | `8.34.0` | Main process only |
-| **Enterprise Clients** | `com.airchina.wecompro` / `com.zwfw.YueZhengYi` / `com.cscec.portal` / `cn.powerchina.pact` / `com.tencent.weworklocal`, etc. | — | Air China WeCom, YueZhengYi, CSCEC Portal, PowerChina Pact, JiaojianTong (CCCC WeCom); other custom WeCom & exclusive DingTalk clients auto-adapt by signature (auto-discovered in Zygisk WebUI; check in LSPosed scope to enable) |
+| **Enterprise Clients** | Private WeCom & custom DingTalk packages | — | Automatic signature-based adaptation for private WeCom and custom enterprise DingTalk clients (auto-discovered in Zygisk WebUI; check in LSPosed scope to enable) |
 
 ---
 
