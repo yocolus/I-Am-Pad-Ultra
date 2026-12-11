@@ -61,7 +61,7 @@
 | **钉钉** | `com.alibaba.android.rimet` / `com.alibaba.dingtalk.global` | `9.0.10` / `9.0.110` | 国内版与国际版（DingTalk）均支持 |
 | **小红书** | `com.xingin.xhs` | `9.54.1` | 平板协同登录 |
 | **拼多多** | `com.xunmeng.pinduoduo` | `8.34.0` | 仅作用于主进程 |
-| **政企与私有化端** | 各类企微私有化及专属钉钉定制包名 | — | 支持主流企业私有化协同客户端及专属定制端按特征自动识别适配（Zygisk WebUI 自动归入兼容列表，LSPosed 勾选作用域即可生效） |
+| **政企定制端** | `com.airchina.wecompro` / `com.zwfw.YueZhengYi` / `com.cscec.portal` / `cn.powerchina.pact` / `com.tencent.weworklocal` 等 | — | 国航之翼、粤政易、中建门户、中电建、交建通；其余企微私有化及专属钉钉定制端自动特征适配（Zygisk WebUI 自动归入兼容列表，LSPosed 勾选作用域即可生效） |
 
 ---
 

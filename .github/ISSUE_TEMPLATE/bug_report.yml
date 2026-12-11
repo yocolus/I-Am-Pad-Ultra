@@ -83,7 +83,7 @@ body:
         - 钉钉国际版 / DingTalk Global (com.alibaba.dingtalk.global)
         - 小红书 / Xiaohongshu (com.xingin.xhs)
         - 拼多多 / Pinduoduo (com.xunmeng.pinduoduo)
-        - 企业私有化与专属定制协同端 / Custom Enterprise Client
+        - 政企定制端（国航之翼 / 粤政易 / 中建门户 / 中电建 / 交建通）
         - 模块本身 / WebUI / 安装与升级
         - 其他 / Multiple
     validations:
