@@ -189,6 +189,86 @@ class QqHookerTest {
         assertNull(QqHooker.primePadUtil(QqHookerTest::class.java.classLoader))
     }
 
+    @Test
+    fun resolvePostPatchClassLoaders_readsSuperclassCurrentLoaderAndDeduplicates() {
+        val loaderA = object : ClassLoader(null) {}
+        val loaderB = object : ClassLoader(null) {}
+
+        val proxy = FakeRFixProxyApp(loaderA)
+        val loaders = QqHooker.resolvePostPatchClassLoaders(
+            tinkerApp = proxy,
+            context = null,
+            fallbackLoader = loaderB,
+        )
+        assertEquals(2, loaders.size)
+        assertSame(loaderA, loaders[0])
+        assertSame(loaderB, loaders[1])
+
+        val deduped = QqHooker.resolvePostPatchClassLoaders(
+            tinkerApp = proxy,
+            context = null,
+            fallbackLoader = loaderA,
+        )
+        assertEquals(1, deduped.size)
+        assertSame(loaderA, deduped[0])
+
+        val empty = QqHooker.resolvePostPatchClassLoaders(null, null, null)
+        assertTrue(empty.isEmpty())
+    }
+
+    @Test
+    fun primePadUtilClass_primesIsolatedChildFirstClassLoadersIndependently() {
+        val hostLoader = QqHookerTest::class.java.classLoader!!
+        val padUtilName = ValidPadUtil::class.java.name
+        val enumName = FakeDeviceType::class.java.name
+        val foldName = FakeFoldSwitch::class.java.name
+
+        fun newIsolatedLoader(): ClassLoader {
+            val targets = setOf(padUtilName, enumName, foldName)
+            return object : ClassLoader(hostLoader) {
+                override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                    if (name in targets) {
+                        findLoadedClass(name)?.let { return it }
+                        val res = name.replace('.', '/') + ".class"
+                        val bytes = hostLoader.getResourceAsStream(res)!!.use { it.readBytes() }
+                        val defined = defineClass(name, bytes, 0, bytes.size)
+                        if (resolve) resolveClass(defined)
+                        return defined
+                    }
+                    return super.loadClass(name, resolve)
+                }
+            }
+        }
+
+        val initialLoader = newIsolatedLoader()
+        val patchedLoader = newIsolatedLoader()
+
+        val initialCls = Class.forName(padUtilName, false, initialLoader)
+        val patchedCls = Class.forName(padUtilName, false, patchedLoader)
+
+        assertTrue(QqHooker.primePadUtilClass(initialCls))
+        val initialTypeField = initialCls.getDeclaredField("deviceType").apply { isAccessible = true }
+        val patchedTypeField = patchedCls.getDeclaredField("deviceType").apply { isAccessible = true }
+        val patchedInitField = patchedCls.getDeclaredField("initFlag").apply { isAccessible = true }
+
+        // Priming initial PathClassLoader does not affect a newly created TinkerClassLoader.
+        assertEquals("TABLET", (initialTypeField.get(null) as Enum<*>).name)
+        assertEquals("PHONE", (patchedTypeField.get(null) as Enum<*>).name)
+        assertFalse((patchedInitField.get(null) as AtomicBoolean).get())
+
+        // Re-priming the post-patch ClassLoader flips its PadUtil to TABLET with its own enum constant.
+        assertTrue(QqHooker.primePadUtilClass(patchedCls))
+        assertEquals("TABLET", (patchedTypeField.get(null) as Enum<*>).name)
+        assertTrue((patchedInitField.get(null) as AtomicBoolean).get())
+    }
+
+    private open class FakeTinkerBase(
+        @Suppress("unused")
+        private val mCurrentClassLoader: ClassLoader?,
+    )
+
+    private class FakeRFixProxyApp(loader: ClassLoader?) : FakeTinkerBase(loader)
+
     enum class FakeDeviceType { PHONE, TABLET, FOLD }
     enum class FakeFoldSwitch { NOT_INIT, OPEN, CLOSE }
 

@@ -1,6 +1,9 @@
 package io.github.ezta23x.impadultra.hook
 
 import android.annotation.SuppressLint
+import android.app.Application
+import android.app.Instrumentation
+import android.content.Context
 import android.os.Build
 import android.util.Log
 import io.github.ezta23x.impadultra.BuildConfig
@@ -8,12 +11,15 @@ import io.github.ezta23x.impadultra.core.AppHooker
 import io.github.ezta23x.impadultra.core.DexMethodCache
 import io.github.ezta23x.impadultra.core.PropCowNative
 import io.github.ezta23x.impadultra.core.ZygiskRuntimeInfo
+import io.github.ezta23x.impadultra.core.findMethodInHierarchy
+import io.github.ezta23x.impadultra.core.findTinkerAttachMethod
 import io.github.ezta23x.impadultra.core.hasAnyClass
 import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Modifier
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -24,8 +30,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   `preAppSpecialize` and `dlclose` immediately (zero hooks, zero DEX, zero `.so`).
  * - Under LSPosed (and Zygisk non-mainstream OEM fallback when COW alone isn't sufficient),
  *   primes `PadUtil`'s static `DeviceType` and `AtomicBoolean` cache fields via pure Java
- *   reflection — zero ART hooks, zero `libimpad_cow.so` loaded into `/proc/self/maps` or
- *   `/proc/self/smaps`, covering all brands uniformly.
+ *   reflection — zero permanent ART hooks, zero `libimpad_cow.so` loaded into `/proc/self/maps`
+ *   or `/proc/self/smaps`, covering all brands uniformly. When RFix/Tinker replaces the host
+ *   `ClassLoader` during `Application.attachBaseContext`, one-shot startup hooks re-prime the
+ *   post-patch `ClassLoader` before QQ initializes and unhook immediately in `finally`.
  * - Falls back to `PropCowNative` (`libimpad_cow.so`), `SystemProperties`, or OEM system-service
  *   getters (`OplusFeatureConfigManager`, `FtDeviceInfo`, `EEBBK`) only if `PadUtil`'s layout is
  *   unavailable.
@@ -44,6 +52,9 @@ internal class QqHooker : AppHooker {
             "com.tencent.common.config.pad.PadUtil",
             "com.tencent.common.config.PadUtil",
         )
+        internal const val RFIX_APPLICATION_CLASS = "com.tencent.rfix.loader.app.RFixApplication"
+        internal const val RFIX_PROXY_APPLICATION_CLASS = "com.tencent.rfix.loader.app.RFixProxyApplication"
+        internal const val TINKER_APPLICATION_CLASS = "com.tencent.tinker.loader.app.TinkerApplication"
         internal const val TABLET_ENUM_NAME = "TABLET"
         internal const val PROP_CHARACTERISTICS = "ro.build.characteristics"
         internal const val PROP_MULTI_DISPLAY_TYPE = "persist.sys.muiltdisplay_type"
@@ -105,6 +116,35 @@ internal class QqHooker : AppHooker {
                 }
             }
             return null
+        }
+
+        internal fun resolvePostPatchClassLoaders(
+            tinkerApp: Any?,
+            context: Context?,
+            fallbackLoader: ClassLoader? = null,
+        ): List<ClassLoader> {
+            val loaders = ArrayList<ClassLoader>(3)
+            fun addUnique(loader: ClassLoader?) {
+                if (loader != null && loaders.none { it === loader }) {
+                    loaders.add(loader)
+                }
+            }
+            if (tinkerApp != null) {
+                val currentLoader = runCatching {
+                    var current: Class<*>? = tinkerApp.javaClass
+                    var field: java.lang.reflect.Field? = null
+                    while (current != null && current != Any::class.java && field == null) {
+                        field = runCatching { current.getDeclaredField("mCurrentClassLoader") }.getOrNull()
+                        current = current.superclass
+                    }
+                    field?.apply { isAccessible = true }?.get(tinkerApp) as? ClassLoader
+                }.getOrNull()
+                addUnique(currentLoader)
+            }
+            addUnique(context?.classLoader)
+            addUnique((tinkerApp as? Context)?.classLoader)
+            addUnique(fallbackLoader)
+            return loaders
         }
 
         internal fun isTabletCharacteristics(value: String?): Boolean =
@@ -213,33 +253,28 @@ internal class QqHooker : AppHooker {
             return
         }
 
-        val hookSysProps = if (ZygiskRuntimeInfo.processName == null) {
+        if (ZygiskRuntimeInfo.processName == null) {
             val primedClass = primePadUtil(param.classLoader)
             if (primedClass != null) {
-                module.log(
-                    Log.INFO,
-                    TAG,
-                    "QQ zero-hook PadUtil primed (LSPosed, $primedClass, ${processName ?: "unknown"})",
+                attachPostPatchPadUtilPrimer(
+                    module = module,
+                    processName = processName,
+                    modeLabel = "LSPosed",
+                    initialClassLoader = param.classLoader,
+                    initialPrimedClass = primedClass,
+                    allowCowFallback = true,
+                    needSysPropsFallback = true,
                 )
                 return
             }
-            val cow = PropCowNative.applyPadProperties()
-            if (cow.loaded) {
-                evaluateCowAndNeedSysProps(
-                    module = module,
-                    classLoader = param.classLoader,
-                    processName = processName,
-                    modeLabel = "LSPosed",
-                    cow = cow,
-                ) ?: return
-            } else {
-                module.log(
-                    Log.WARN,
-                    TAG,
-                    "QQ native COW unavailable, falling back to Java hooks (${processName ?: "unknown"})",
-                )
-                true
-            }
+            installLegacyFallbacks(
+                module = module,
+                classLoader = param.classLoader,
+                processName = processName,
+                modeLabel = "LSPosed",
+                allowCowFallback = true,
+                needSysPropsFallback = true,
+            )
         } else {
             val live = probeLivePropertyStatus(param.classLoader)
             val needSysProps = if (live != null) {
@@ -255,21 +290,348 @@ internal class QqHooker : AppHooker {
             }
             val primedClass = primePadUtil(param.classLoader)
             if (primedClass != null) {
-                module.log(
-                    Log.INFO,
-                    TAG,
-                    "QQ zero-hook PadUtil primed (Zygisk, $primedClass, ${processName ?: "unknown"})",
+                attachPostPatchPadUtilPrimer(
+                    module = module,
+                    processName = processName,
+                    modeLabel = "Zygisk",
+                    initialClassLoader = param.classLoader,
+                    initialPrimedClass = primedClass,
+                    allowCowFallback = false,
+                    needSysPropsFallback = needSysProps,
                 )
                 return
             }
-            needSysProps
+            installLegacyFallbacks(
+                module = module,
+                classLoader = param.classLoader,
+                processName = processName,
+                modeLabel = "Zygisk",
+                allowCowFallback = false,
+                needSysPropsFallback = needSysProps,
+            )
+        }
+    }
+
+    private fun attachPostPatchPadUtilPrimer(
+        module: XposedModule,
+        processName: String?,
+        modeLabel: String,
+        initialClassLoader: ClassLoader,
+        initialPrimedClass: String,
+        allowCowFallback: Boolean,
+        needSysPropsFallback: Boolean,
+    ) {
+        val activeApp = ZygiskRuntimeInfo.currentApplicationOnCreate.get()?.get()
+        if (activeApp != null) {
+            handlePostPatchClassLoaders(
+                module = module,
+                processName = processName,
+                modeLabel = modeLabel,
+                initialClassLoader = initialClassLoader,
+                initialPrimedClass = initialPrimedClass,
+                candidateLoaders = resolvePostPatchClassLoaders(activeApp, activeApp, activeApp.classLoader),
+                allowCowFallback = allowCowFallback,
+                needSysPropsFallback = needSysPropsFallback,
+            )
+            return
+        }
+
+        val rfixAppClass = runCatching {
+            Class.forName(RFIX_APPLICATION_CLASS, false, initialClassLoader)
+        }.getOrNull()
+        val rfixProxyClass = runCatching {
+            Class.forName(RFIX_PROXY_APPLICATION_CLASS, false, initialClassLoader)
+        }.getOrNull()
+        val tinkerAppClass = runCatching {
+            Class.forName(TINKER_APPLICATION_CLASS, false, initialClassLoader)
+        }.getOrNull()
+
+        if (rfixAppClass == null && rfixProxyClass == null && tinkerAppClass == null) {
+            module.log(
+                Log.INFO,
+                TAG,
+                "QQ zero-hook PadUtil primed ($modeLabel, $initialPrimedClass, sameCl=true, ${processName ?: "unknown"})",
+            )
+            return
+        }
+
+        val completed = AtomicBoolean(false)
+        val handlesLock = Any()
+        val startupHandles = CopyOnWriteArrayList<XposedInterface.HookHandle>()
+
+        fun unhookStartupHandles() {
+            val toUnhook = ArrayList<XposedInterface.HookHandle>()
+            synchronized(handlesLock) {
+                toUnhook.addAll(startupHandles)
+                startupHandles.clear()
+            }
+            toUnhook.forEach { handle -> runCatching { handle.unhook() } }
+        }
+
+        fun registerStartupHandle(handle: XposedInterface.HookHandle) {
+            val unhookNow = synchronized(handlesLock) {
+                if (completed.get()) {
+                    true
+                } else {
+                    startupHandles.add(handle)
+                    false
+                }
+            }
+            if (unhookNow) {
+                runCatching { handle.unhook() }
+            }
+        }
+
+        fun runOnce(tinkerApp: Any?, context: Context?) {
+            val loaders = resolvePostPatchClassLoaders(tinkerApp, context)
+            if (loaders.isEmpty()) return
+            if (!completed.compareAndSet(false, true)) return
+            handlePostPatchClassLoaders(
+                module = module,
+                processName = processName,
+                modeLabel = modeLabel,
+                initialClassLoader = initialClassLoader,
+                initialPrimedClass = initialPrimedClass,
+                candidateLoaders = loaders,
+                allowCowFallback = allowCowFallback,
+                needSysPropsFallback = needSysPropsFallback,
+            )
+        }
+
+        var registeredCount = 0
+
+        // 1) QQ RFixApplication.createInlineFence runs right after loadPatch() updates
+        // mCurrentClassLoader = base.getClassLoader(), and before DefaultRFixApplicationLike,
+        // QFixApplicationImpl, or libfekit.so initialize.
+        val rfixCreateInlineFence = findMethodInHierarchy(rfixAppClass, "createInlineFence")
+        if (rfixCreateInlineFence != null) {
+            runCatching {
+                val handle = module.hook(rfixCreateInlineFence)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept { chain ->
+                        val context = (chain.args.firstOrNull() as? Context)
+                            ?: (chain.thisObject as? Context)
+                        runOnce(chain.thisObject, context)
+                        try {
+                            chain.proceed()
+                        } finally {
+                            if (completed.get()) {
+                                unhookStartupHandles()
+                            }
+                        }
+                    }
+                registerStartupHandle(handle)
+                registeredCount++
+            }.onFailure {
+                module.log(Log.WARN, TAG, "QQ RFixApplication.createInlineFence hook failed: ${it.message}")
+            }
+        }
+
+        // 2) Secondary net for QQ: RFixProxyApplication.initDelegateApplication runs right after
+        // super.attachBaseContext() and before instantiating QFixApplicationImpl.
+        val rfixInitDelegate = findMethodInHierarchy(
+            rfixProxyClass,
+            "initDelegateApplication",
+            arrayOf(Context::class.java),
+        )
+        if (rfixInitDelegate != null) {
+            runCatching {
+                val handle = module.hook(rfixInitDelegate)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept { chain ->
+                        val context = (chain.args.firstOrNull() as? Context)
+                            ?: (chain.thisObject as? Context)
+                        runOnce(chain.thisObject, context)
+                        try {
+                            chain.proceed()
+                        } finally {
+                            if (completed.get()) {
+                                unhookStartupHandles()
+                            }
+                        }
+                    }
+                registerStartupHandle(handle)
+                registeredCount++
+            }.onFailure {
+                module.log(Log.WARN, TAG, "QQ RFixProxyApplication.initDelegateApplication hook failed: ${it.message}")
+            }
+        }
+
+        // 3) Plain Tinker hosts (e.g. TIM or QQ builds without RFixApplication).
+        if (rfixCreateInlineFence == null && tinkerAppClass != null) {
+            val tinkerCreateInlineFence = findMethodInHierarchy(tinkerAppClass, "createInlineFence")
+            if (tinkerCreateInlineFence != null) {
+                runCatching {
+                    val handle = module.hook(tinkerCreateInlineFence)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept { chain ->
+                            val context = (chain.thisObject as? Context)
+                                ?: (chain.args.firstOrNull() as? Context)
+                            runOnce(chain.thisObject, context)
+                            try {
+                                chain.proceed()
+                            } finally {
+                                if (completed.get()) {
+                                    unhookStartupHandles()
+                                }
+                            }
+                        }
+                    registerStartupHandle(handle)
+                    registeredCount++
+                }.onFailure {
+                    module.log(Log.WARN, TAG, "QQ TinkerApplication.createInlineFence hook failed: ${it.message}")
+                }
+            }
+
+            val tinkerAttach = findTinkerAttachMethod(tinkerAppClass)
+            if (tinkerAttach != null) {
+                runCatching {
+                    val handle = module.hook(tinkerAttach)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept { chain ->
+                            val result = chain.proceed()
+                            val context = (chain.thisObject as? Context)?.takeIf { it.classLoader != null }
+                                ?: (chain.args.firstOrNull() as? Context)
+                            runOnce(chain.thisObject, context)
+                            if (completed.get()) {
+                                unhookStartupHandles()
+                            }
+                            result
+                        }
+                    registerStartupHandle(handle)
+                    registeredCount++
+                }.onFailure {
+                    module.log(Log.WARN, TAG, "QQ TinkerApplication.onBaseContextAttached hook failed: ${it.message}")
+                }
+            }
+        }
+
+        // 4) Final safety net: ensures all temporary startup hooks are guaranteed to trigger
+        // and unhook before Application.onCreate.
+        runCatching {
+            val callAppOnCreate = Instrumentation::class.java.getDeclaredMethod(
+                "callApplicationOnCreate",
+                Application::class.java,
+            ).apply { isAccessible = true }
+            val handle = module.hook(callAppOnCreate)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    val app = chain.args.firstOrNull() as? Application
+                    if (app != null) {
+                        runOnce(app, app)
+                    }
+                    try {
+                        chain.proceed()
+                    } finally {
+                        if (completed.get()) {
+                            unhookStartupHandles()
+                        }
+                    }
+                }
+            registerStartupHandle(handle)
+            registeredCount++
+        }.onFailure {
+            module.log(Log.WARN, TAG, "QQ Instrumentation.callApplicationOnCreate hook failed: ${it.message}")
+        }
+
+        module.log(
+            Log.INFO,
+            TAG,
+            "QQ zero-hook PadUtil primed ($modeLabel, $initialPrimedClass, postPatchHooks=$registeredCount, ${processName ?: "unknown"})",
+        )
+    }
+
+    private fun handlePostPatchClassLoaders(
+        module: XposedModule,
+        processName: String?,
+        modeLabel: String,
+        initialClassLoader: ClassLoader,
+        initialPrimedClass: String,
+        candidateLoaders: List<ClassLoader>,
+        allowCowFallback: Boolean,
+        needSysPropsFallback: Boolean,
+    ) {
+        val replacedLoaders = candidateLoaders.filter { it !== initialClassLoader }
+        if (replacedLoaders.isEmpty()) {
+            module.log(
+                Log.INFO,
+                TAG,
+                "QQ zero-hook PadUtil verified post-patch ($modeLabel, $initialPrimedClass, sameCl=true, ${processName ?: "unknown"})",
+            )
+            return
+        }
+
+        var failedLoader: ClassLoader? = null
+        var lastPrimedClass: String? = null
+        for (loader in replacedLoaders) {
+            val primed = primePadUtil(loader)
+            if (primed != null) {
+                lastPrimedClass = primed
+            } else {
+                failedLoader = loader
+                break
+            }
+        }
+
+        if (failedLoader == null) {
+            val loaderNames = replacedLoaders.joinToString(",") { it.javaClass.simpleName }
+            module.log(
+                Log.INFO,
+                TAG,
+                "QQ zero-hook PadUtil re-primed post-patch ($modeLabel, ${lastPrimedClass ?: initialPrimedClass}, sameCl=false, loader=$loaderNames, ${processName ?: "unknown"})",
+            )
+        } else {
+            module.log(
+                Log.WARN,
+                TAG,
+                "QQ post-patch PadUtil priming failed ($modeLabel, loader=${failedLoader.javaClass.simpleName}, ${processName ?: "unknown"}), falling back",
+            )
+            installLegacyFallbacks(
+                module = module,
+                classLoader = failedLoader,
+                processName = processName,
+                modeLabel = modeLabel,
+                allowCowFallback = allowCowFallback,
+                needSysPropsFallback = needSysPropsFallback,
+            )
+        }
+    }
+
+    private fun installLegacyFallbacks(
+        module: XposedModule,
+        classLoader: ClassLoader,
+        processName: String?,
+        modeLabel: String,
+        allowCowFallback: Boolean,
+        needSysPropsFallback: Boolean,
+    ) {
+        val hookSysProps = if (allowCowFallback) {
+            val cow = PropCowNative.applyPadProperties()
+            if (cow.loaded) {
+                evaluateCowAndNeedSysProps(
+                    module = module,
+                    classLoader = classLoader,
+                    processName = processName,
+                    modeLabel = modeLabel,
+                    cow = cow,
+                ) ?: return
+            } else {
+                module.log(
+                    Log.WARN,
+                    TAG,
+                    "QQ native COW unavailable, falling back to Java hooks (${processName ?: "unknown"})",
+                )
+                true
+            }
+        } else {
+            needSysPropsFallback
         }
 
         var installedCount = 0
         if (hookSysProps) {
             runCatching {
                 @SuppressLint("PrivateApi")
-                val sysPropsClass = Class.forName("android.os.SystemProperties", false, param.classLoader)
+                val sysPropsClass = Class.forName("android.os.SystemProperties", false, classLoader)
 
                 val stringHooker = { chain: XposedInterface.Chain ->
                     val key = chain.args.firstOrNull() as? String
@@ -329,7 +691,7 @@ internal class QqHooker : AppHooker {
             val oplusCls = Class.forName(
                 "com.oplus.content.OplusFeatureConfigManager",
                 false,
-                param.classLoader,
+                classLoader,
             )
             oplusCls.declaredMethods
                 .filter { method ->
@@ -357,7 +719,7 @@ internal class QqHooker : AppHooker {
 
         runCatching {
             @SuppressLint("PrivateApi")
-            val ftCls = Class.forName("android.util.FtDeviceInfo", false, param.classLoader)
+            val ftCls = Class.forName("android.util.FtDeviceInfo", false, classLoader)
             val getDeviceType = ftCls.getDeclaredMethod("getDeviceType")
             getDeviceType.isAccessible = true
             module.hook(getDeviceType)
@@ -374,7 +736,7 @@ internal class QqHooker : AppHooker {
                 val pmCls = Class.forName(
                     "android.app.ApplicationPackageManager",
                     false,
-                    param.classLoader,
+                    classLoader,
                 )
                 pmCls.declaredMethods
                     .filter { method ->

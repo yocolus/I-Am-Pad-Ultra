@@ -496,7 +496,7 @@
   <div class="toolbar">
     <button id="btn-select-all" class="tool-btn" type="button" onclick="selectCompatibleAll()">全选兼容</button>
     <button id="btn-clear" class="tool-btn" type="button" onclick="clearSelection()">清空</button>
-    <button id="btn-diag" class="tool-btn" type="button" onclick="copyDiagnostics()">复制诊断信息</button>
+    <button id="btn-diag" class="tool-btn" type="button" onclick="handleDiagnosticsAction()">复制诊断信息</button>
     <button id="btn-diag-log" class="tool-btn" type="button" onclick="toggleDiagLog()">详细日志: 关</button>
   </div>
 
@@ -578,6 +578,7 @@
     let previewMode = false;
     let configReadError = false;
     let saveInFlight = false;
+    let diagActionInFlight = false;
     let initialLoading = true;
     let bgEnrichInFlight = false;
     let bgEnrichPromise = Promise.resolve();
@@ -699,12 +700,21 @@
       return false;
     }
 
+    function getDiagButtonIdleText() {
+      return diagLogEnabled ? "下载诊断日志" : "复制诊断信息";
+    }
+
     function renderDiagLogButton() {
       const btn = document.getElementById("btn-diag-log");
-      if (!btn) return;
-      btn.textContent = diagLogEnabled ? "详细日志: 开" : "详细日志: 关";
-      btn.classList.toggle("active-warn", diagLogEnabled);
-      btn.setAttribute("aria-pressed", diagLogEnabled ? "true" : "false");
+      if (btn) {
+        btn.textContent = diagLogEnabled ? "详细日志: 开" : "详细日志: 关";
+        btn.classList.toggle("active-warn", diagLogEnabled);
+        btn.setAttribute("aria-pressed", diagLogEnabled ? "true" : "false");
+      }
+      const diagBtn = document.getElementById("btn-diag");
+      if (diagBtn && !diagActionInFlight) {
+        diagBtn.textContent = getDiagButtonIdleText();
+      }
     }
 
     function toggleDiagLog() {
@@ -714,7 +724,7 @@
       updateStatus();
       if (diagLogEnabled) {
         showBanner(
-          "已开启详细日志：点「保存」生效，复现后点「复制诊断信息」获取（位于 /data/user/<uid>/<包名>/code_cache/.oat_profile_log，排障后建议关闭）",
+          "已开启详细日志：点「保存」生效，复现后点「下载诊断日志」导出 ZIP 至 Download 目录（位于 /data/user/<uid>/<包名>/code_cache/.oat_profile_log，排障后建议关闭）",
           "warn"
         );
       } else {
@@ -2477,9 +2487,753 @@
       ta.select();
     }
 
-    async function copyDiagnostics() {
+    const CRC32_TABLE = (() => {
+      const tbl = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) {
+          c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        tbl[i] = c >>> 0;
+      }
+      return tbl;
+    })();
+
+    function crc32Bytes(bytes) {
+      let c = 0xffffffff;
+      for (let i = 0; i < bytes.length; i++) {
+        c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    }
+
+    function encodeUtf8Bytes(str) {
+      const text = String(str ?? "");
+      if (typeof TextEncoder === "function") {
+        return new TextEncoder().encode(text);
+      }
+      const out = [];
+      for (let i = 0; i < text.length; i++) {
+        let cp = text.charCodeAt(i);
+        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+          const lo = text.charCodeAt(i + 1);
+          if (lo >= 0xdc00 && lo <= 0xdfff) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+            i++;
+          }
+        }
+        if (cp < 0x80) {
+          out.push(cp);
+        } else if (cp < 0x800) {
+          out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        } else if (cp < 0x10000) {
+          out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        } else {
+          out.push(
+            0xf0 | (cp >> 18),
+            0x80 | ((cp >> 12) & 0x3f),
+            0x80 | ((cp >> 6) & 0x3f),
+            0x80 | (cp & 0x3f)
+          );
+        }
+      }
+      return new Uint8Array(out);
+    }
+
+    const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    function bytesToBase64(bytes) {
+      if (!bytes || bytes.length === 0) return "";
+      const chunks = [];
+      const len = bytes.length;
+      for (let i = 0; i < len; i += 3) {
+        const b0 = bytes[i];
+        const has1 = i + 1 < len;
+        const has2 = i + 2 < len;
+        const b1 = has1 ? bytes[i + 1] : 0;
+        const b2 = has2 ? bytes[i + 2] : 0;
+        const n = (b0 << 16) | (b1 << 8) | b2;
+        chunks.push(
+          B64_CHARS[(n >>> 18) & 63] +
+            B64_CHARS[(n >>> 12) & 63] +
+            (has1 ? B64_CHARS[(n >>> 6) & 63] : "=") +
+            (has2 ? B64_CHARS[n & 63] : "=")
+        );
+      }
+      return chunks.join("");
+    }
+
+    function sanitizeZipEntryName(name) {
+      const cleaned = String(name || "")
+        .replace(/\\/g, "/")
+        .replace(/^\/+/, "")
+        .split("/")
+        .filter((seg) => seg && seg !== "." && seg !== "..")
+        .map((seg) => seg.replace(/[^A-Za-z0-9._-]/g, "_"))
+        .join("/");
+      return cleaned || "entry.txt";
+    }
+
+    function toDosDateTime(date) {
+      const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+      const year = Math.max(1980, Math.min(2107, d.getFullYear()));
+      const dosTime =
+        ((d.getHours() & 0x1f) << 11) |
+        ((d.getMinutes() & 0x3f) << 5) |
+        ((d.getSeconds() >> 1) & 0x1f);
+      const dosDate =
+        (((year - 1980) & 0x7f) << 9) |
+        (((d.getMonth() + 1) & 0x0f) << 5) |
+        (d.getDate() & 0x1f);
+      return { dosTime, dosDate };
+    }
+
+    async function tryDeflateRaw(bytes) {
+      if (!bytes || bytes.length < 32 || typeof CompressionStream !== "function") {
+        return null;
+      }
+      try {
+        const cs = new CompressionStream("deflate-raw");
+        const writer = cs.writable.getWriter();
+        const reader = cs.readable.getReader();
+        const writeTask = writer.write(bytes).then(() => writer.close());
+        const readTask = (async () => {
+          const parts = [];
+          let total = 0;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.length > 0) {
+              parts.push(value);
+              total += value.length;
+            }
+          }
+          return { parts, total };
+        })();
+        const [, { parts, total }] = await Promise.all([writeTask, readTask]);
+        if (total >= bytes.length) return null;
+        const out = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) {
+          out.set(p, off);
+          off += p.length;
+        }
+        return out;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function buildZipBytes(entries, now = new Date()) {
+      const { dosTime, dosDate } = toDosDateTime(now);
+      const prepared = [];
+      let localTotal = 0;
+      let centralTotal = 0;
+
+      for (const entry of entries) {
+        const nameBytes = encodeUtf8Bytes(sanitizeZipEntryName(entry.name));
+        const rawBytes = entry.data instanceof Uint8Array
+          ? entry.data
+          : encodeUtf8Bytes(entry.content || "");
+        const crc = crc32Bytes(rawBytes);
+        const deflated = await tryDeflateRaw(rawBytes);
+        const method = deflated ? 8 : 0;
+        const body = deflated || rawBytes;
+        const offset = localTotal;
+        prepared.push({ nameBytes, rawBytes, body, crc, method, offset });
+        localTotal += 30 + nameBytes.length + body.length;
+        centralTotal += 46 + nameBytes.length;
+      }
+
+      const out = new Uint8Array(localTotal + centralTotal + 22);
+      const dv = new DataView(out.buffer);
+      let pos = 0;
+
+      for (const p of prepared) {
+        dv.setUint32(pos, 0x04034b50, true);
+        dv.setUint16(pos + 4, 20, true);
+        dv.setUint16(pos + 6, 0x0800, true);
+        dv.setUint16(pos + 8, p.method, true);
+        dv.setUint16(pos + 10, dosTime, true);
+        dv.setUint16(pos + 12, dosDate, true);
+        dv.setUint32(pos + 14, p.crc, true);
+        dv.setUint32(pos + 18, p.body.length, true);
+        dv.setUint32(pos + 22, p.rawBytes.length, true);
+        dv.setUint16(pos + 26, p.nameBytes.length, true);
+        dv.setUint16(pos + 28, 0, true);
+        pos += 30;
+        out.set(p.nameBytes, pos);
+        pos += p.nameBytes.length;
+        out.set(p.body, pos);
+        pos += p.body.length;
+      }
+
+      const cdOffset = pos;
+      for (const p of prepared) {
+        dv.setUint32(pos, 0x02014b50, true);
+        dv.setUint16(pos + 4, (3 << 8) | 20, true);
+        dv.setUint16(pos + 6, 20, true);
+        dv.setUint16(pos + 8, 0x0800, true);
+        dv.setUint16(pos + 10, p.method, true);
+        dv.setUint16(pos + 12, dosTime, true);
+        dv.setUint16(pos + 14, dosDate, true);
+        dv.setUint32(pos + 16, p.crc, true);
+        dv.setUint32(pos + 20, p.body.length, true);
+        dv.setUint32(pos + 24, p.rawBytes.length, true);
+        dv.setUint16(pos + 28, p.nameBytes.length, true);
+        dv.setUint16(pos + 30, 0, true);
+        dv.setUint16(pos + 32, 0, true);
+        dv.setUint16(pos + 34, 0, true);
+        dv.setUint16(pos + 36, 0, true);
+        dv.setUint32(pos + 38, (0o100644 << 16) >>> 0, true);
+        dv.setUint32(pos + 42, p.offset, true);
+        pos += 46;
+        out.set(p.nameBytes, pos);
+        pos += p.nameBytes.length;
+      }
+
+      dv.setUint32(pos, 0x06054b50, true);
+      dv.setUint16(pos + 4, 0, true);
+      dv.setUint16(pos + 6, 0, true);
+      dv.setUint16(pos + 8, prepared.length, true);
+      dv.setUint16(pos + 10, prepared.length, true);
+      dv.setUint32(pos + 12, centralTotal, true);
+      dv.setUint32(pos + 16, cdOffset, true);
+      dv.setUint16(pos + 20, 0, true);
+
+      return out;
+    }
+
+    function formatTimestampForFile(now = new Date()) {
+      const pad = (n) => String(n).padStart(2, "0");
+      return (
+        String(now.getFullYear()) +
+        pad(now.getMonth() + 1) +
+        pad(now.getDate()) +
+        "_" +
+        pad(now.getHours()) +
+        pad(now.getMinutes()) +
+        pad(now.getSeconds())
+      );
+    }
+
+    function formatByteSize(bytes) {
+      if (bytes < 1024) return bytes + " B";
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+      return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    function parseDiagnosticSections(stdout, token) {
+      const markerPrefix = "__IMPAD_FILE__:" + token + ":";
+      const entries = [];
+      let currentName = null;
+      let currentLines = [];
+
+      for (const rawLine of String(stdout || "").replace(/\r/g, "").split("\n")) {
+        if (rawLine.startsWith(markerPrefix)) {
+          if (currentName !== null) {
+            entries.push({
+              name: currentName,
+              content: currentLines.join("\n").replace(/^\n+/, "").trimEnd() + "\n",
+            });
+          }
+          currentName = rawLine.slice(markerPrefix.length).trim();
+          currentLines = [];
+        } else if (currentName !== null) {
+          currentLines.push(rawLine);
+        }
+      }
+      if (currentName !== null) {
+        entries.push({
+          name: currentName,
+          content: currentLines.join("\n").replace(/^\n+/, "").trimEnd() + "\n",
+        });
+      }
+      return entries;
+    }
+
+    function buildDetailedDiagnosticsShellCmd(token, unsavedDiagToggle = false) {
+      const safeToken = String(token || "diag").replace(/[^A-Za-z0-9]/g, "") || "diag";
+      return [
+        'TOK="' + safeToken + '"',
+        'emit_sec() { printf "\\n__IMPAD_FILE__:%s:%s\\n" "$TOK" "$1"; }',
+        'emit_sec "01_summary.txt"',
+        'echo "=== I\'m Pad Ultra Diagnostics (Detailed ZIP) ==="',
+        'echo "time: $(date -Iseconds 2>/dev/null || date)"',
+        'PROP=""',
+        'for p in /data/adb/modules/impad_ultra_zygisk/module.prop /data/adb/modules_update/impad_ultra_zygisk/module.prop; do',
+        '  [ -f "$p" ] && PROP="$p" && break',
+        'done',
+        'if [ -n "$PROP" ]; then',
+        '  VER=$(grep "^version=" "$PROP" | head -1 | cut -d= -f2-)',
+        '  CODE=$(grep "^versionCode=" "$PROP" | head -1 | cut -d= -f2-)',
+        '  echo "module: ${VER:-unknown} (${CODE:-unknown})"',
+        'else',
+        '  echo "module: unknown"',
+        'fi',
+        'echo "android: $(getprop ro.build.version.release) (SDK $(getprop ro.build.version.sdk)) abi=$(getprop ro.product.cpu.abi)"',
+        'echo "device: brand=$(getprop ro.product.brand) mfg=$(getprop ro.product.manufacturer) model=$(getprop ro.product.model)"',
+        'echo "rom: fingerprint=$(getprop ro.build.fingerprint) chars=$(getprop ro.build.characteristics)"',
+        'echo "root: ksu=$(ksud -V 2>/dev/null || echo none) magisk=$(magisk -v 2>/dev/null || echo none)"',
+        'ZMODS=""',
+        'for d in /data/adb/modules/*; do',
+        '  [ -d "$d" ] || continue',
+        '  id=${d##*/}',
+        '  case "$id" in',
+        '    *zygisk*|*lsposed*|*shamiko*|*tricky*|*impad*)',
+        '      st="enabled"; [ -f "$d/disable" ] && st="disabled"',
+        '      ZMODS="${ZMODS}${id}(${st}) "',
+        '      ;;',
+        '  esac',
+        'done',
+        'echo "related_modules: ${ZMODS:-none}"',
+        'LSPOSED_COEXIST="no"',
+        'for d in /data/adb/modules/*lsposed* /data/adb/modules/*LSPosed*; do',
+        '  if [ -d "$d" ] && [ ! -f "$d/disable" ] && [ ! -f "$d/remove" ]; then',
+        '    if pm path io.github.ezta23x.impadultra >/dev/null 2>&1; then',
+        '      LSPOSED_COEXIST="yes (如启用了同一应用请取消 LSPosed 勾选)"',
+        '    else',
+        '      LSPOSED_COEXIST="framework_only"',
+        '    fi',
+        '    break',
+        '  fi',
+        'done',
+        'echo "lsposed_coexist: $LSPOSED_COEXIST"',
+        'echo "--- users (sanitized) ---"',
+        'USERS_RAW=$(cmd user list 2>/dev/null || pm list users 2>/dev/null || true)',
+        'USERS_SAN=$(printf "%s\\n" "$USERS_RAW" | sed -n "s/.*UserInfo{\\([0-9][0-9]*\\):[^:]*:\\([^}]*\\)}\\(.*\\)/user \\1 (flags=\\2)\\3/p")',
+        'if [ -n "$USERS_SAN" ]; then printf "%s\\n" "$USERS_SAN"; else echo "(unavailable)"; fi',
+        'echo "--- scope.conf ---"',
+        'CONF=""',
+        'for p in /data/adb/modules_update/impad_ultra_zygisk/scope.conf /data/adb/modules/impad_ultra_zygisk/scope.conf /data/adb/impad_ultra_scope.conf; do',
+        '  [ -f "$p" ] && [ ! -L "$p" ] && CONF="$p" && break',
+        'done',
+        'if [ -n "$CONF" ]; then',
+        '  echo "path: $CONF"',
+        '  head -c 65536 "$CONF"',
+        '  echo ""',
+        'else',
+        '  echo "(not found)"',
+        'fi',
+        'DIAG_LOG="off"',
+        '[ -n "$CONF" ] && tr -d "\\r" < "$CONF" | sed "s/^[[:space:]]*//;s/[[:space:]]*$//" | grep -qx "# @diag_log=1" 2>/dev/null && DIAG_LOG="on"',
+        'echo "diag_log: $DIAG_LOG"',
+        ...(unsavedDiagToggle
+          ? ['echo "diag_log_ui_note: WebUI 已切换详细日志但尚未点击保存，新启动日志将在保存并重启目标应用后生成"']
+          : []),
+        'SCOPED_PAIRS=""',
+        'SCOPED_PKGS_RE=""',
+        'echo "--- scoped app state ---"',
+        'if [ -n "$CONF" ]; then',
+        '  while IFS= read -r raw_line || [ -n "$raw_line" ]; do',
+        '    line=$(printf "%s" "$raw_line" | tr -d "\\r" | sed "s/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//")',
+        '    [ -n "$line" ] || continue',
+        '    target="${line%%=*}"',
+        '    case "$target" in',
+        '      *@*) pkg="${target%@*}"; uid_spec="${target#*@}" ;;',
+        '      *) pkg="$target"; uid_spec="all" ;;',
+        '    esac',
+        '    case "$pkg" in',
+        '      ""|*/*|*..*|*[!A-Za-z0-9_.]*) continue ;;',
+        '    esac',
+        '    esc_pkg=$(printf "%s" "$pkg" | sed "s/\\./\\\\\\./g")',
+        '    case "|${SCOPED_PKGS_RE}|" in',
+        '      *"|${esc_pkg}|"*) ;;',
+        '      *) SCOPED_PKGS_RE="${SCOPED_PKGS_RE}${SCOPED_PKGS_RE:+|}${esc_pkg}" ;;',
+        '    esac',
+        '    UID_LIST=""',
+        '    if [ "$uid_spec" = "all" ]; then',
+        '      for ud in /data/user/[0-9]*/"$pkg"; do',
+        '        [ -d "$ud" ] && [ ! -L "$ud" ] || continue',
+        '        up=${ud%/"$pkg"}; u=${up##*/}',
+        '        UID_LIST="$UID_LIST $u"',
+        '      done',
+        '      [ -n "$UID_LIST" ] || UID_LIST="0"',
+        '    else',
+        '      UID_LIST="$uid_spec"',
+        '    fi',
+        '    PIDS=$(/system/bin/pidof "$pkg" 2>/dev/null || pidof "$pkg" 2>/dev/null || true)',
+        '    for uid in $UID_LIST; do',
+        '      case "$uid" in ""|*[!0-9]*) continue ;; esac',
+        '      pair="${pkg}@${uid}"',
+        '      case " $SCOPED_PAIRS " in',
+        '        *" $pair "*) continue ;;',
+        '      esac',
+        '      SCOPED_PAIRS="${SCOPED_PAIRS}${SCOPED_PAIRS:+ }${pair}"',
+        '      UID_PIDS=""',
+        '      for p in $PIDS; do',
+        '        fuid=$(stat -c %u "/proc/$p" 2>/dev/null || sed -n \'s/^Uid:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' "/proc/$p/status" 2>/dev/null | head -n 1 || true)',
+        '        case "$fuid" in ""|*[!0-9]*) continue ;; esac',
+        '        if [ $((fuid / 100000)) -eq "$uid" ]; then',
+        '          UID_PIDS="${UID_PIDS}${UID_PIDS:+ }${p}"',
+        '        fi',
+        '      done',
+        '      echo "[${pkg}@${uid}]"',
+        '      echo "  pids: ${UID_PIDS:-none}"',
+        '      UDIR="/data/user/${uid}"',
+        '      BASE="${UDIR}/${pkg}"',
+        '      CDIR="${BASE}/code_cache"',
+        '      META="${CDIR}/.oat_profile_meta"',
+        '      if [ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$CDIR" ] || [ -L "$META" ]; then',
+        '        echo "  cache: skipped (symlink)"',
+        '      elif [ -d "$CDIR" ] && [ -f "$META" ]; then',
+        '        SZ=$(wc -c < "$META" 2>/dev/null | tr -d " ")',
+        '        META_HEAD=$(head -c 8192 "$META" 2>/dev/null)',
+        '        FP=$(printf "%s\\n" "$META_HEAD" | grep "^_fp=" 2>/dev/null | head -1 | cut -d= -f2-)',
+        '        KEYS=$(printf "%s\\n" "$META_HEAD" | grep -v "^#" 2>/dev/null | grep "=" | cut -d= -f1 | grep -v "^_fp$" | tr "\\n" "," | sed "s/,$//")',
+        '        echo "  cache: present (${SZ:-?}B) fp=${FP:-none} keys=${KEYS:-none}"',
+        '      else',
+        '        echo "  cache: missing"',
+        '      fi',
+        '      TINKER="${BASE}/tinker"',
+        '      if [ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$TINKER" ]; then',
+        '        echo "  tinker: skipped (symlink)"',
+        '      elif [ -d "$TINKER" ]; then',
+        '        PDIRS=$(ls -1 "$TINKER" 2>/dev/null | grep "^patch-" | tr "\\n" "," | sed "s/,$//")',
+        '        PINFO="no"; [ -f "$TINKER/patch.info" ] && [ ! -L "$TINKER/patch.info" ] && PINFO="yes"',
+        '        echo "  tinker: dir=present patch.info=${PINFO} patches=${PDIRS:-none}"',
+        '      else',
+        '        echo "  tinker: none"',
+        '      fi',
+        '      DLOG="${CDIR}/.oat_profile_log"',
+        '      if [ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$CDIR" ] || [ -L "$DLOG" ]; then',
+        '        echo "  startup_log: skipped (symlink)"',
+        '      elif [ -d "$CDIR" ] && [ -f "$DLOG" ]; then',
+        '        DSZ=$(wc -c < "$DLOG" 2>/dev/null | tr -d " ")',
+        '        echo "  startup_log: present (${DSZ:-?}B, exported in 02_startup_logs/)"',
+        '      elif [ "$DIAG_LOG" = "on" ]; then',
+        '        echo "  startup_log: missing"',
+        '      else',
+        '        echo "  startup_log: disabled"',
+        '      fi',
+        '    done',
+        '  done < "$CONF"',
+        'else',
+        '  echo "(no scope.conf)"',
+        'fi',
+        'DLOG_EXPORTED=0',
+        'DLOG_BUDGET=524288',
+        'for pair in $SCOPED_PAIRS; do',
+        '  pkg="${pair%@*}"; uid="${pair#*@}"',
+        '  UDIR="/data/user/${uid}"; BASE="${UDIR}/${pkg}"; CDIR="${BASE}/code_cache"; DLOG="${CDIR}/.oat_profile_log"',
+        '  if [ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$CDIR" ] || [ -L "$DLOG" ]; then continue; fi',
+        '  if [ -d "$CDIR" ] && [ -f "$DLOG" ] && [ "$DLOG_BUDGET" -gt 0 ]; then',
+        '    CAP=131072',
+        '    [ "$DLOG_BUDGET" -lt "$CAP" ] && CAP="$DLOG_BUDGET"',
+        '    emit_sec "02_startup_logs/${pkg}_u${uid}.log"',
+        '    tail -c "$CAP" "$DLOG" 2>/dev/null || true',
+        '    DSZ=$(wc -c < "$DLOG" 2>/dev/null | tr -d " ")',
+        '    case "$DSZ" in ""|*[!0-9]*) USED="$CAP" ;; *) USED="$DSZ"; [ "$USED" -gt "$CAP" ] && USED="$CAP" ;; esac',
+        '    DLOG_EXPORTED=$((DLOG_EXPORTED + 1))',
+        '    DLOG_BUDGET=$((DLOG_BUDGET - USED))',
+        '  fi',
+        'done',
+        'if [ "$DLOG_EXPORTED" -eq 0 ]; then',
+        '  emit_sec "02_startup_logs/_README.txt"',
+        '  echo "尚未生成任何勾选应用的启动详细日志（.oat_profile_log）。"',
+        '  echo "请确认已开启「详细日志」并点击「保存」，重新打开目标应用复现后再导出。"',
+        'fi',
+        'emit_sec "03_module_logcat.txt"',
+        'MLOGS=$(logcat -d -v threadtime -s ImpPad:V ImpZygiskEntry:V ArtHookBridge:V ArtHookBridgeRuntime:V EmbeddedHook:V ModuleActivator:V DexMethodCache:V ImPadCow:V io.github.ezta23x.impadultra.WeChat:V io.github.ezta23x.impadultra.QQ:V io.github.ezta23x.impadultra.PDD:V io.github.ezta23x.impadultra.XHS:V io.github.ezta23x.impadultra.WeWork:V io.github.ezta23x.impadultra.CustomWeWork:V io.github.ezta23x.impadultra.DingTalk:V 2>/dev/null | grep -v "^--------- beginning of " | tail -n 600 | tail -c 196608 || true)',
+        'if [ -n "$MLOGS" ]; then printf "%s\\n" "$MLOGS"; else echo "(no matching module logcat lines)"; fi',
+        'emit_sec "04_crash_and_events.txt"',
+        'echo "=== module / loader logcat (tail 200) ==="',
+        'ELOGS=$(logcat -d -v threadtime -e "io\\.github\\.ezta23x\\.impadultra|impad_zygisk|impad_ultra_zygisk" 2>/dev/null | grep -v "^--------- beginning of " | tail -n 200 | tail -c 65536 || true)',
+        'if [ -n "$ELOGS" ]; then printf "%s\\n" "$ELOGS"; else echo "(none)"; fi',
+        'echo ""',
+        'echo "=== scoped app crash buffer (tail 200) ==="',
+        'CRASH_RE="io\\.github\\.ezta23x\\.impadultra|impad_zygisk|impad_ultra_zygisk"',
+        '[ -n "$SCOPED_PKGS_RE" ] && CRASH_RE="${CRASH_RE}|${SCOPED_PKGS_RE}"',
+        'CRASH_RAW=$(logcat -d -b crash -v threadtime 2>/dev/null | tail -c 262144 || true)',
+        'CRASH_PIDS=$(printf "%s\\n" "$CRASH_RAW" | grep -E "$CRASH_RE" | sed -n "s/^[0-9][0-9-]*[[:space:]][[:space:]]*[0-9:.][0-9:.]*[[:space:]][[:space:]]*\\([0-9][0-9]*\\)[[:space:]].*/\\1/p" | sort -u | tr "\\n" "|" | sed "s/|$//")',
+        'if [ -n "$CRASH_PIDS" ]; then',
+        '  CLOGS=$(printf "%s\\n" "$CRASH_RAW" | grep -E "^[0-9-]+[[:space:]]+[0-9:.]+[[:space:]]+(${CRASH_PIDS})[[:space:]]|pid: (${CRASH_PIDS})([^0-9]|$)" | tail -n 200 | tail -c 65536 || true)',
+        'else',
+        '  CLOGS=$(printf "%s\\n" "$CRASH_RAW" | grep -E "$CRASH_RE" | tail -n 200 | tail -c 65536 || true)',
+        'fi',
+        'if [ -n "$CLOGS" ]; then printf "%s\\n" "$CLOGS"; else echo "(none)"; fi',
+        'echo ""',
+        'echo "=== scoped app lifecycle events (tail 150) ==="',
+        'if [ -n "$SCOPED_PKGS_RE" ]; then',
+        '  EVLOGS=$(logcat -d -b events -v time 2>/dev/null | grep -E "am_proc_start|am_proc_bound|am_proc_died|am_crash|am_anr" | grep -E "$SCOPED_PKGS_RE" | tail -n 150 | tail -c 65536 || true)',
+        '  if [ -n "$EVLOGS" ]; then printf "%s\\n" "$EVLOGS"; else echo "(none)"; fi',
+        'else',
+        '  echo "(no scoped packages)"',
+        'fi',
+        'emit_sec "05_cache_and_tinker.txt"',
+        'if [ -n "$SCOPED_PAIRS" ]; then',
+        '  for pair in $SCOPED_PAIRS; do',
+        '    pkg="${pair%@*}"; uid="${pair#*@}"',
+        '    echo "=== [${pkg}@${uid}] ==="',
+        '    UDIR="/data/user/${uid}"; BASE="${UDIR}/${pkg}"; CDIR="${BASE}/code_cache"; META="${CDIR}/.oat_profile_meta"; TINKER="${BASE}/tinker"',
+        '    if [ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$CDIR" ] || [ -L "$META" ]; then',
+        '      echo "cache_meta: skipped (symlink)"',
+        '    elif [ -f "$META" ]; then',
+        '      echo "--- .oat_profile_meta ---"',
+        '      head -c 16384 "$META" 2>/dev/null || true',
+        '      echo ""',
+        '    else',
+        '      echo "cache_meta: missing"',
+        '    fi',
+        '    if [ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$TINKER" ]; then',
+        '      echo "tinker: skipped (symlink)"',
+        '    elif [ -d "$TINKER" ]; then',
+        '      echo "--- tinker dir ---"',
+        '      ls -la "$TINKER" 2>/dev/null | head -n 40 || true',
+        '      for pdir in "$TINKER"/patch-*; do',
+        '        [ -d "$pdir" ] && [ ! -L "$pdir" ] || continue',
+        '        echo "  patch_dex(${pdir##*/}): $(ls -1 "$pdir/dex" 2>/dev/null | tr "\\n" "," | sed "s/,$//")"',
+        '      done',
+        '    else',
+        '      echo "tinker: none"',
+        '    fi',
+        '  done',
+        'else',
+        '  echo "(no scoped apps)"',
+        'fi',
+      ].join("\n");
+    }
+
+    function parseZipSaveOutput(stdout) {
+      for (const rawLine of String(stdout || "").replace(/\r/g, "").split("\n")) {
+        const line = rawLine.trim();
+        if (line.startsWith("__ZIP_SAVED__:")) {
+          const rest = line.slice(14);
+          const lastColon = rest.lastIndexOf(":");
+          if (lastColon > 0) {
+            const savedPath = rest.slice(0, lastColon);
+            const savedSize = Number(rest.slice(lastColon + 1));
+            if (savedPath && Number.isFinite(savedSize) && savedSize > 0) {
+              return { path: savedPath, size: savedSize };
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    async function saveZipToDownload(fileName, zipBytes) {
+      if (!/^[A-Za-z0-9._-]+\.zip$/.test(fileName)) {
+        return { ok: false, error: "invalid filename" };
+      }
+      const b64 = bytesToBase64(zipBytes);
+      const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const tmpName = ".impad_diag_" + nonce + ".tmp";
+      // 45600 is divisible by 4 (valid base64 boundary) and well below Linux 128 KiB MAX_ARG_STRLEN.
+      const chunkSize = 45600;
+      const chunks = [];
+      for (let i = 0; i < b64.length; i += chunkSize) {
+        chunks.push(b64.slice(i, i + chunkSize));
+      }
+      if (chunks.length === 0) {
+        return { ok: false, error: "empty zip payload" };
+      }
+
+      const resolveDirLines = [
+        'DL_DIR=""',
+        'DISPLAY_DIR="Download"',
+        'if [ -d "/data/media/0" ] && [ ! -L "/data/media/0" ]; then',
+        '  if [ ! -e "/data/media/0/Download" ]; then mkdir -p "/data/media/0/Download" 2>/dev/null || true; fi',
+        '  if [ -d "/data/media/0/Download" ] && [ ! -L "/data/media/0/Download" ]; then DL_DIR="/data/media/0/Download"; fi',
+        'fi',
+        'if [ -z "$DL_DIR" ] && [ -d "/storage/emulated/0" ] && [ ! -L "/storage/emulated/0" ]; then',
+        '  if [ ! -e "/storage/emulated/0/Download" ]; then mkdir -p "/storage/emulated/0/Download" 2>/dev/null || true; fi',
+        '  if [ -d "/storage/emulated/0/Download" ] && [ ! -L "/storage/emulated/0/Download" ]; then DL_DIR="/storage/emulated/0/Download"; fi',
+        'fi',
+        '[ -n "$DL_DIR" ] || { echo "Download directory unavailable" >&2; exit 2; }',
+        'TMP="$DL_DIR/' + tmpName + '"',
+        'OUT="$DL_DIR/' + fileName + '"',
+      ];
+
+      for (let i = 0; i < chunks.length; i++) {
+        const isFirst = i === 0;
+        const isLast = i === chunks.length - 1;
+        const wrapped = chunks[i].replace(/.{1,76}/g, "$&\n").trimEnd();
+        const lines = [
+          ...resolveDirLines,
+          isFirst
+            ? 'rm -f "$TMP"'
+            : '[ -f "$TMP" ] && [ ! -L "$TMP" ] || { echo "temp zip missing" >&2; exit 3; }',
+          'if command -v base64 >/dev/null 2>&1; then',
+          '  run_b64_dec() { base64 -d; }',
+          'elif [ -x /system/bin/toybox ]; then',
+          '  run_b64_dec() { /system/bin/toybox base64 -d; }',
+          'elif command -v toybox >/dev/null 2>&1; then',
+          '  run_b64_dec() { toybox base64 -d; }',
+          'else',
+          '  rm -f "$TMP"; echo "base64 decoder unavailable" >&2; exit 4',
+          'fi',
+          'if ! run_b64_dec <<\'EOF_IMPAD_B64\' ' + (isFirst ? '> "$TMP"' : '>> "$TMP"'),
+          wrapped,
+          'EOF_IMPAD_B64',
+          'then rm -f "$TMP"; echo "base64 decode failed" >&2; exit 4; fi',
+        ];
+        if (isLast) {
+          lines.push(
+            '[ -f "$TMP" ] && [ ! -L "$TMP" ] || { rm -f "$TMP"; exit 5; }',
+            'ACTUAL_SZ=$(wc -c < "$TMP" 2>/dev/null | tr -d " ")',
+            'if [ "$ACTUAL_SZ" != "' + zipBytes.length + '" ]; then rm -f "$TMP"; echo "zip size mismatch: ${ACTUAL_SZ:-0} != ' + zipBytes.length + '" >&2; exit 6; fi',
+            'OWNER=$(stat -c "%u:%g" "$DL_DIR" 2>/dev/null || true)',
+            '[ -n "$OWNER" ] && chown "$OWNER" "$TMP" 2>/dev/null || true',
+            'chmod 0664 "$TMP" 2>/dev/null || true',
+            'SECTX=$(stat -c "%C" "$DL_DIR" 2>/dev/null || true)',
+            'case "$SECTX" in ""|*"?"*|*" "*) SECTX="" ;; esac',
+            'if [ -n "$SECTX" ]; then chcon "$SECTX" "$TMP" 2>/dev/null || restorecon "$TMP" 2>/dev/null || true; else restorecon "$TMP" 2>/dev/null || true; fi',
+            'mv -f "$TMP" "$OUT" || { rm -f "$TMP"; exit 7; }',
+            'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Download/' + fileName + '" >/dev/null 2>&1 || true',
+            'content call --uri content://media/external/file --method scan_file --arg "/storage/emulated/0/Download/' + fileName + '" >/dev/null 2>&1 || true',
+            'printf "__ZIP_SAVED__:%s/%s:%s\\n" "$DISPLAY_DIR" "' + fileName + '" "$ACTUAL_SZ"'
+          );
+        } else {
+          lines.push('printf "__ZIP_CHUNK_OK__:%d\\n" ' + i);
+        }
+
+        const res = await ksuExec(lines.join("\n"));
+        if (res.errno !== 0) {
+          if (!isFirst) {
+            await ksuExec([...resolveDirLines, 'rm -f "$TMP"'].join("\n"));
+          }
+          return {
+            ok: false,
+            error: (res.stderr || res.stdout || ("errno=" + res.errno)).trim(),
+          };
+        }
+        if (isLast) {
+          const receipt = parseZipSaveOutput(res.stdout);
+          if (!receipt) {
+            return { ok: false, error: "missing save receipt" };
+          }
+          return { ok: true, path: receipt.path, size: receipt.size };
+        }
+      }
+      return { ok: false, error: "unexpected end" };
+    }
+
+    function triggerBrowserBlobDownload(fileName, zipBytes) {
+      if (typeof Blob !== "function" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+        return false;
+      }
+      try {
+        const blob = new Blob([zipBytes], { type: "application/zip" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        a.style.display = "none";
+        document.body.appendChild(a);
+        if (typeof a.click === "function") a.click();
+        if (typeof document.body.removeChild === "function") document.body.removeChild(a);
+        if (typeof URL.revokeObjectURL === "function") {
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function handleDiagnosticsAction() {
+      if (diagLogEnabled) {
+        return downloadDiagnosticsZip();
+      }
+      return copyDiagnostics();
+    }
+
+    async function downloadDiagnosticsZip() {
+      if (diagActionInFlight) return;
+      diagActionInFlight = true;
       const btn = document.getElementById("btn-diag");
-      setButtonLoading(btn, true, "收集中...", "复制诊断信息");
+      setButtonLoading(btn, true, "打包中...", getDiagButtonIdleText());
+      await waitNextPaint();
+      try {
+        const now = new Date();
+        const fileName = "impad_ultra_diag_" + formatTimestampForFile(now) + ".zip";
+        let entries;
+
+        if (!window.ksu || typeof window.ksu.exec !== "function") {
+          entries = [
+            {
+              name: "01_summary.txt",
+              content: [
+                "=== I'm Pad Ultra Diagnostics (Preview ZIP) ===",
+                "time: " + now.toISOString(),
+                "selected_scope: " + ([...selectedSet].join(", ") || "(empty)"),
+                "note: KernelSU WebUI exec interface unavailable in preview mode",
+                "",
+              ].join("\n"),
+            },
+          ];
+          const zipBytes = await buildZipBytes(entries, now);
+          const downloaded = triggerBrowserBlobDownload(fileName, zipBytes);
+          closeDiagnosticsPanel();
+          if (downloaded) {
+            showBanner("已生成预览诊断包：" + fileName + "（" + formatByteSize(zipBytes.length) + "）", "ok");
+            ksuToast("已导出诊断日志 ZIP");
+          } else {
+            openDiagnosticsPanel(entries[0].content);
+            showBanner("预览环境不支持文件下载，已在下方展示诊断摘要。", "warn");
+          }
+          return;
+        }
+
+        const token = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        const unsavedToggle = diagLogEnabled && !savedDiagLogEnabled;
+        const collectRes = await ksuExec(buildDetailedDiagnosticsShellCmd(token, unsavedToggle));
+        if (collectRes.errno === 0 && collectRes.stdout.trim()) {
+          entries = parseDiagnosticSections(collectRes.stdout, token);
+        } else {
+          entries = [];
+        }
+        if (!entries || entries.length === 0) {
+          entries = [
+            {
+              name: "01_summary.txt",
+              content: [
+                "=== I'm Pad Ultra Diagnostics (Partial ZIP) ===",
+                "time: " + now.toISOString(),
+                "errno: " + collectRes.errno,
+                "stderr: " + (collectRes.stderr || ""),
+                "selected_scope: " + ([...selectedSet].join(", ") || "(empty)"),
+                "",
+              ].join("\n"),
+            },
+          ];
+        }
+
+        const zipBytes = await buildZipBytes(entries, now);
+        const saved = await saveZipToDownload(fileName, zipBytes);
+        if (saved.ok) {
+          closeDiagnosticsPanel();
+          const unsavedHint = unsavedToggle ? "（详细日志尚未保存，新启动日志将在保存并重启应用后生成）" : "";
+          showBanner(
+            "诊断日志已导出至 " + saved.path + "（" + formatByteSize(saved.size) + "，" + entries.length + " 个文件）" + unsavedHint,
+            unsavedToggle ? "warn" : "ok"
+          );
+          ksuToast("已导出至 " + saved.path);
+        } else {
+          const fallbackSummary = (entries.find((e) => e.name === "01_summary.txt") || entries[0]).content;
+          const copied = await copyTextToClipboard(fallbackSummary);
+          if (copied) {
+            closeDiagnosticsPanel();
+            showBanner("ZIP 导出失败（" + saved.error + "），已自动将诊断摘要复制到剪贴板。", "warn");
+            ksuToast("ZIP 导出失败，已复制摘要");
+          } else {
+            openDiagnosticsPanel(fallbackSummary);
+            showBanner("ZIP 导出失败（" + saved.error + "），请在下方手动复制诊断摘要。", "warn");
+            ksuToast("ZIP 导出失败");
+          }
+        }
+      } finally {
+        diagActionInFlight = false;
+        setButtonLoading(btn, false, "打包中...", getDiagButtonIdleText());
+      }
+    }
+
+    async function copyDiagnostics() {
+      if (diagActionInFlight) return;
+      diagActionInFlight = true;
+      const btn = document.getElementById("btn-diag");
+      setButtonLoading(btn, true, "收集中...", getDiagButtonIdleText());
       await waitNextPaint();
       try {
         let report = "";
@@ -2667,7 +3421,8 @@
           ksuToast("请手动复制诊断信息");
         }
       } finally {
-        setButtonLoading(btn, false, "收集中...", "复制诊断信息");
+        diagActionInFlight = false;
+        setButtonLoading(btn, false, "收集中...", getDiagButtonIdleText());
       }
     }
 

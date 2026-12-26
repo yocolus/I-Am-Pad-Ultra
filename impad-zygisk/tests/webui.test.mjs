@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1568,4 +1569,278 @@ test("diagnostics shell script guards against symlink traversal and caps file re
   assert.ok(diagCmd.includes('head -c 8192 "$META"'));
   assert.ok(diagCmd.includes('tail -c 65536 "$DLOG"'));
   assert.ok(diagCmd.includes('head -c 65536 "$CONF"'));
+});
+
+function parseZipArchiveForTest(zipBytes) {
+  const buf = Buffer.from(zipBytes);
+  // Locate EOCD
+  const eocdOff = buf.length - 22;
+  assert.equal(buf.readUInt32LE(eocdOff), 0x06054b50, "EOCD signature must match");
+  const entryCount = buf.readUInt16LE(eocdOff + 10);
+  const cdSize = buf.readUInt32LE(eocdOff + 12);
+  const cdOffset = buf.readUInt32LE(eocdOff + 16);
+  assert.equal(cdOffset + cdSize, eocdOff, "central directory must end right before EOCD");
+
+  const files = new Map();
+  let cdPos = cdOffset;
+  for (let i = 0; i < entryCount; i++) {
+    assert.equal(buf.readUInt32LE(cdPos), 0x02014b50, "CD header signature must match");
+    const method = buf.readUInt16LE(cdPos + 10);
+    const crc = buf.readUInt32LE(cdPos + 16);
+    const compSize = buf.readUInt32LE(cdPos + 20);
+    const uncompSize = buf.readUInt32LE(cdPos + 24);
+    const nameLen = buf.readUInt16LE(cdPos + 28);
+    const extraLen = buf.readUInt16LE(cdPos + 30);
+    const commentLen = buf.readUInt16LE(cdPos + 32);
+    const localOff = buf.readUInt32LE(cdPos + 42);
+    const name = buf.subarray(cdPos + 46, cdPos + 46 + nameLen).toString("utf8");
+    cdPos += 46 + nameLen + extraLen + commentLen;
+
+    assert.equal(buf.readUInt32LE(localOff), 0x04034b50, "Local header signature must match");
+    const localNameLen = buf.readUInt16LE(localOff + 26);
+    const localExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + localNameLen + localExtraLen;
+    const compBytes = buf.subarray(dataStart, dataStart + compSize);
+    const raw = method === 8 ? zlib.inflateRawSync(compBytes) : compBytes;
+    assert.equal(raw.length, uncompSize, `uncompressed size mismatch for ${name}`);
+    files.set(name, { method, crc, raw: raw.toString("utf8") });
+  }
+  return files;
+}
+
+test("diag button automatically switches between 复制诊断信息 and 下载诊断日志 when diag_log toggles", async () => {
+  const ui = await createWebUiSandbox();
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "com.tencent.mm@0",
+            "__SCOPE_END__",
+            "__USERS_OK__",
+            "__USERMETA__:0:主空间",
+            "__USER__:0",
+            "package:com.tencent.mm",
+            "__USER_3_OK__:0",
+            "__SYS__",
+            "__USER_S_OK__:0",
+          ].join("\n"),
+          ""
+        );
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([{ packageName: "com.tencent.mm", appLabel: "微信" }]);
+    },
+  });
+
+  assert.equal(ui.elements.get("btn-diag-log").textContent, "详细日志: 关");
+  assert.equal(ui.elements.get("btn-diag").textContent, "复制诊断信息");
+
+  ui.ctx.toggleDiagLog();
+  assert.equal(ui.elements.get("btn-diag-log").textContent, "详细日志: 开");
+  assert.equal(ui.elements.get("btn-diag").textContent, "下载诊断日志");
+
+  ui.ctx.toggleDiagLog();
+  assert.equal(ui.elements.get("btn-diag-log").textContent, "详细日志: 关");
+  assert.equal(ui.elements.get("btn-diag").textContent, "复制诊断信息");
+});
+
+test("buildZipBytes produces valid ZIP archives with both Store and Deflate-raw compression", async () => {
+  const repeated = "I/ImpPad: Zygisk: hooked target=0x12345678 bridge=0x87654321\n".repeat(40);
+  const sampleEntries = [
+    { name: "01_summary.txt", content: "module: 1.6.5-pre.2\n中文路径测试\n" },
+    { name: "02_startup_logs/com.tencent.mm_u0.log", content: repeated },
+    { name: "../evil/../03_module_logcat.txt", content: "safe\n" },
+  ];
+
+  // 1) Store fallback (no CompressionStream)
+  const uiStore = await createWebUiSandbox(null, { TextEncoder });
+  const storeZip = await uiStore.ctx.buildZipBytes(sampleEntries, new Date("2026-12-27T01:05:06"));
+  const storeFiles = parseZipArchiveForTest(storeZip);
+  assert.equal(storeFiles.size, 3);
+  assert.equal(storeFiles.get("01_summary.txt").method, 0);
+  assert.equal(storeFiles.get("01_summary.txt").raw, "module: 1.6.5-pre.2\n中文路径测试\n");
+  assert.equal(storeFiles.get("02_startup_logs/com.tencent.mm_u0.log").method, 0);
+  assert.equal(storeFiles.get("02_startup_logs/com.tencent.mm_u0.log").raw, repeated);
+  assert.ok(storeFiles.has("evil/03_module_logcat.txt"), "path traversal segments must be stripped");
+
+  // 2) Deflate-raw path (with CompressionStream)
+  if (typeof globalThis.CompressionStream === "function") {
+    const uiDeflate = await createWebUiSandbox(null, {
+      TextEncoder,
+      CompressionStream: globalThis.CompressionStream,
+    });
+    const deflateZip = await uiDeflate.ctx.buildZipBytes(sampleEntries, new Date("2026-12-27T01:05:06"));
+    assert.ok(deflateZip.length < storeZip.length, "deflate-raw should compress repetitive logs");
+    const deflateFiles = parseZipArchiveForTest(deflateZip);
+    assert.equal(deflateFiles.get("02_startup_logs/com.tencent.mm_u0.log").method, 8);
+    assert.equal(deflateFiles.get("02_startup_logs/com.tencent.mm_u0.log").raw, repeated);
+    assert.equal(deflateFiles.get("01_summary.txt").raw, "module: 1.6.5-pre.2\n中文路径测试\n");
+  }
+});
+
+test("handleDiagnosticsAction exports structured ZIP to Download when diag_log is enabled and supports multi-chunk base64", async () => {
+  const ui = await createWebUiSandbox(null, { TextEncoder });
+  let collectCmd = "";
+  const writeCmds = [];
+  let assembledChunks = [];
+
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "# @diag_log=1",
+            "com.tencent.mm@0",
+            "__SCOPE_END__",
+            "__USERS_OK__",
+            "__USERMETA__:0:主空间",
+            "__USER__:0",
+            "package:com.tencent.mm",
+            "__USER_3_OK__:0",
+            "__SYS__",
+            "__USER_S_OK__:0",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("Diagnostics (Detailed ZIP)")) {
+        collectCmd = cmd;
+        const tokMatch = cmd.match(/TOK="([A-Za-z0-9]+)"/);
+        const tok = tokMatch[1];
+        // Generate > 45 KB of data so Store-mode base64 exceeds 45600 chars (2+ chunks).
+        const bigLog = Array.from({ length: 1800 }, (_, i) =>
+          `line-${i.toString(16).padStart(4, "0")}-${((i * 2654435761) >>> 0).toString(16).padStart(8, "0")}-startup`
+        ).join("\n");
+        ui.ctx[cbName](
+          0,
+          [
+            `__IMPAD_FILE__:${tok}:01_summary.txt`,
+            "=== I'm Pad Ultra Diagnostics (Detailed ZIP) ===",
+            "user 0 (flags=4c13) running",
+            `__IMPAD_FILE__:${tok}:02_startup_logs/com.tencent.mm_u0.log`,
+            bigLog,
+            `__IMPAD_FILE__:${tok}:03_module_logcat.txt`,
+            "12-27 01:00:00.000 I/ImpPad: test",
+            `__IMPAD_FILE__:${tok}:04_crash_and_events.txt`,
+            "(none)",
+            `__IMPAD_FILE__:${tok}:05_cache_and_tinker.txt`,
+            "cache_meta: missing",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("EOF_IMPAD_B64")) {
+        writeCmds.push(cmd);
+        const m = cmd.match(/EOF_IMPAD_B64'[^\n]*\n([\s\S]*?)\nEOF_IMPAD_B64/);
+        assert.ok(m, "write command must carry base64 heredoc");
+        assembledChunks.push(Buffer.from(m[1].replace(/\s+/g, ""), "base64"));
+        const isLast = cmd.includes("__ZIP_SAVED__");
+        if (isLast) {
+          const totalLen = assembledChunks.reduce((acc, b) => acc + b.length, 0);
+          const nameMatch = cmd.match(/OUT="\$DL_DIR\/([^"]+)"/);
+          ui.ctx[cbName](0, `__ZIP_SAVED__:Download/${nameMatch[1]}:${totalLen}\n`, "");
+        } else {
+          ui.ctx[cbName](0, "__ZIP_CHUNK_OK__:0\n", "");
+        }
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([{ packageName: "com.tencent.mm", appLabel: "微信" }]);
+    },
+  });
+
+  assert.equal(ui.elements.get("btn-diag").textContent, "下载诊断日志");
+  await ui.ctx.handleDiagnosticsAction();
+
+  // Verify collection script security & privacy hygiene
+  assert.ok(collectCmd.includes("users (sanitized)"), "users list must redact nicknames");
+  assert.ok(collectCmd.includes('[ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$CDIR" ] || [ -L "$DLOG" ]'));
+  assert.ok(collectCmd.includes('tail -c "$CAP" "$DLOG"'));
+  assert.ok(collectCmd.includes('head -c 16384 "$META"'));
+  assert.ok(collectCmd.includes("CRASH_PIDS="), "crash buffer must scope by matching PIDs");
+
+  // Verify chunked write stayed well under Linux MAX_ARG_STRLEN (128 KiB) and produced a valid ZIP
+  assert.ok(writeCmds.length >= 2, `expected multi-chunk write, got ${writeCmds.length}`);
+  for (const wcmd of writeCmds) {
+    assert.ok(wcmd.length < 64 * 1024, "every chunk command must stay well below 128 KiB MAX_ARG_STRLEN");
+    assert.ok(wcmd.includes('[ ! -L "/data/media/0/Download" ]'), "must guard Download dir against symlinks");
+  }
+  const reconstructed = Buffer.concat(assembledChunks);
+  const unpacked = parseZipArchiveForTest(reconstructed);
+  assert.equal(unpacked.size, 5);
+  assert.ok(unpacked.has("01_summary.txt"));
+  assert.ok(unpacked.has("02_startup_logs/com.tencent.mm_u0.log"));
+  assert.ok(unpacked.has("03_module_logcat.txt"));
+  assert.ok(unpacked.has("04_crash_and_events.txt"));
+  assert.ok(unpacked.has("05_cache_and_tinker.txt"));
+  assert.ok(ui.elements.get("banner").textContent.includes("诊断日志已导出至 Download/impad_ultra_diag_"));
+  assert.equal(ui.elements.get("btn-diag").textContent, "下载诊断日志");
+});
+
+test("downloadDiagnosticsZip falls back to clipboard summary and cleans up temp file on save failure", async () => {
+  let clipboardText = "";
+  const ui = await createWebUiSandbox(null, {
+    TextEncoder,
+    navigator: {
+      clipboard: {
+        writeText: async (text) => {
+          clipboardText = text;
+        },
+      },
+    },
+  });
+
+  await ui.reloadWithKsu({
+    exec(cmd, _opts, cbName) {
+      if (cmd.includes("__FOUND__") && cmd.includes("__USER__")) {
+        ui.ctx[cbName](
+          0,
+          [
+            "__FOUND__:/data/adb/impad_ultra_scope.conf",
+            "# I'm Pad Ultra Zygisk scope",
+            "# @diag_log=1",
+            "com.tencent.mm@0",
+            "__SCOPE_END__",
+            "__USERS_OK__",
+            "__USERMETA__:0:主空间",
+            "__USER__:0",
+            "package:com.tencent.mm",
+            "__USER_3_OK__:0",
+            "__SYS__",
+            "__USER_S_OK__:0",
+          ].join("\n"),
+          ""
+        );
+      } else if (cmd.includes("Diagnostics (Detailed ZIP)")) {
+        const tok = cmd.match(/TOK="([A-Za-z0-9]+)"/)[1];
+        ui.ctx[cbName](
+          0,
+          `__IMPAD_FILE__:${tok}:01_summary.txt\n=== Summary Fallback ===\n`,
+          ""
+        );
+      } else if (cmd.includes("EOF_IMPAD_B64")) {
+        ui.ctx[cbName](2, "", "Download directory unavailable");
+      } else {
+        ui.ctx[cbName](0, "", "");
+      }
+    },
+    getPackagesInfo() {
+      return JSON.stringify([{ packageName: "com.tencent.mm", appLabel: "微信" }]);
+    },
+  });
+
+  await ui.ctx.handleDiagnosticsAction();
+  assert.ok(clipboardText.includes("=== Summary Fallback ==="), "must copy summary fallback when ZIP save fails");
+  assert.ok(ui.elements.get("banner").textContent.includes("ZIP 导出失败"));
+  assert.equal(ui.elements.get("btn-diag").textContent, "下载诊断日志");
 });
