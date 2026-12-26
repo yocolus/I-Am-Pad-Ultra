@@ -3,8 +3,10 @@ package io.github.ezta23x.impadultra.hook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
 
 class QqHookerTest {
 
@@ -124,5 +126,156 @@ class QqHookerTest {
         assertFalse(QqHooker.isVivoRuntimeTabletOk("vivo", false, "tablet"))
         assertTrue(QqHooker.isVivoRuntimeTabletOk("Xiaomi", true, "phone"))
         assertFalse(QqHooker.isVivoRuntimeTabletOk("Xiaomi", false, null))
+    }
+
+    @Test
+    fun resolveTabletEnumConstant_matchesOnlyTabletConstant() {
+        assertSame(
+            FakeDeviceType.TABLET,
+            QqHooker.resolveTabletEnumConstant(FakeDeviceType::class.java),
+        )
+        assertNull(QqHooker.resolveTabletEnumConstant(FakeFoldSwitch::class.java))
+        assertNull(QqHooker.resolveTabletEnumConstant(String::class.java))
+    }
+
+    @Test
+    fun primePadUtilClass_primesValidPadUtilShapeAndIgnoresOtherStaticFields() {
+        ValidPadUtil.deviceType = FakeDeviceType.PHONE
+        ValidPadUtil.initFlag.set(false)
+        ValidPadUtil.foldSwitch = FakeFoldSwitch.NOT_INIT
+        ValidPadUtil.redirector = null
+
+        assertTrue(QqHooker.primePadUtilClass(ValidPadUtil::class.java))
+        assertSame(FakeDeviceType.TABLET, ValidPadUtil.deviceType)
+        assertTrue(ValidPadUtil.initFlag.get())
+        assertSame(FakeFoldSwitch.NOT_INIT, ValidPadUtil.foldSwitch)
+        assertNull(ValidPadUtil.redirector)
+    }
+
+    @Test
+    fun primePadUtilClass_skipsClinitWhenSchemaDoesNotMatch() {
+        val loader = QqHookerTest::class.java.classLoader!!
+        val pkg = QqHookerTest::class.java.name
+
+        skippedClinitRan.set(false)
+        val missingFlagCls = Class.forName("$pkg\$MissingInitFlagPadUtil", false, loader)
+        assertFalse(QqHooker.primePadUtilClass(missingFlagCls))
+        assertFalse(skippedClinitRan.get())
+
+        val duplicateFlagCls = Class.forName("$pkg\$DuplicateInitFlagPadUtil", false, loader)
+        assertFalse(QqHooker.primePadUtilClass(duplicateFlagCls))
+        assertFalse(skippedClinitRan.get())
+
+        val finalDeviceTypeCls = Class.forName("$pkg\$FinalDeviceTypePadUtil", false, loader)
+        assertFalse(QqHooker.primePadUtilClass(finalDeviceTypeCls))
+        assertFalse(skippedClinitRan.get())
+    }
+
+    @Test
+    fun primePadUtilClass_returnsFalseOnNullInitFlagAndClinitError() {
+        val loader = QqHookerTest::class.java.classLoader!!
+        val pkg = QqHookerTest::class.java.name
+
+        val nullFlagCls = Class.forName("$pkg\$NullInitFlagPadUtil", false, loader)
+        assertFalse(QqHooker.primePadUtilClass(nullFlagCls))
+
+        val throwingCls = Class.forName("$pkg\$ThrowingClinitPadUtil", false, loader)
+        assertFalse(QqHooker.primePadUtilClass(throwingCls))
+    }
+
+    @Test
+    fun primePadUtil_returnsNullWhenClassLoaderNullOrClassMissing() {
+        assertNull(QqHooker.primePadUtil(null))
+        assertNull(QqHooker.primePadUtil(QqHookerTest::class.java.classLoader))
+    }
+
+    enum class FakeDeviceType { PHONE, TABLET, FOLD }
+    enum class FakeFoldSwitch { NOT_INIT, OPEN, CLOSE }
+
+    private class ValidPadUtil {
+        companion object {
+            @JvmField
+            val initFlag = AtomicBoolean(false)
+
+            @JvmField
+            var deviceType: FakeDeviceType = FakeDeviceType.PHONE
+
+            @JvmField
+            var foldSwitch: FakeFoldSwitch = FakeFoldSwitch.NOT_INIT
+
+            @JvmField
+            var redirector: Any? = null
+        }
+    }
+
+    private class MissingInitFlagPadUtil {
+        companion object {
+            @JvmField
+            var deviceType: FakeDeviceType = FakeDeviceType.PHONE
+
+            init {
+                skippedClinitRan.set(true)
+            }
+        }
+    }
+
+    private class DuplicateInitFlagPadUtil {
+        companion object {
+            @JvmField
+            val initFlagA = AtomicBoolean(false)
+
+            @JvmField
+            val initFlagB = AtomicBoolean(false)
+
+            @JvmField
+            var deviceType: FakeDeviceType = FakeDeviceType.PHONE
+
+            init {
+                skippedClinitRan.set(true)
+            }
+        }
+    }
+
+    private class FinalDeviceTypePadUtil {
+        companion object {
+            @JvmField
+            val initFlag = AtomicBoolean(false)
+
+            @JvmField
+            val deviceType: FakeDeviceType = FakeDeviceType.PHONE
+
+            init {
+                skippedClinitRan.set(true)
+            }
+        }
+    }
+
+    private class NullInitFlagPadUtil {
+        companion object {
+            @JvmField
+            val initFlag: AtomicBoolean? = null
+
+            @JvmField
+            var deviceType: FakeDeviceType = FakeDeviceType.PHONE
+        }
+    }
+
+    private class ThrowingClinitPadUtil {
+        companion object {
+            @JvmField
+            val initFlag = AtomicBoolean(false)
+
+            @JvmField
+            var deviceType: FakeDeviceType = FakeDeviceType.PHONE
+
+            init {
+                throw IllegalStateException("boom")
+            }
+        }
+    }
+
+    companion object {
+        @JvmField
+        val skippedClinitRan = AtomicBoolean(false)
     }
 }

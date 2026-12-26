@@ -90,13 +90,6 @@ pub struct ServerSpecializeArgs {
 /// All impl-taking calls pass self.impl_ptr as the first argument,
 /// matching C++ Api:: inline methods.
 impl ApiTable {
-    pub unsafe fn connect_companion(&mut self) -> c_int {
-        match self.connect_companion {
-            Some(f) => unsafe { f(self.impl_ptr) },
-            None => -1,
-        }
-    }
-
     pub unsafe fn get_module_dir(&mut self) -> c_int {
         match self.get_module_dir {
             Some(f) => unsafe { f(self.impl_ptr) },
@@ -107,13 +100,6 @@ impl ApiTable {
     pub unsafe fn set_option(&mut self, opt: c_int) {
         if let Some(f) = self.set_option {
             unsafe { f(self.impl_ptr, opt) };
-        }
-    }
-
-    pub unsafe fn get_flags(&mut self) -> u32 {
-        match self.get_flags {
-            Some(f) => unsafe { f(self.impl_ptr) },
-            None => 0,
         }
     }
 }

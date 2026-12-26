@@ -18,13 +18,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Multi-brand tablet adapter shared by QQ (`com.tencent.mobileqq`) and TIM (`com.tencent.tim`):
- * - Leaves `PadUtil`, `Build`, `Settings`, `Pandora`, and `DexKit` untouched.
- * - Uses per-process `/dev/__properties__` Copy-On-Write (`ro.build.characteristics`,
- *   `persist.sys.muiltdisplay_type`, `ro.config.zui.devicetype`, `ro.vivo.device.type`)
- *   under both Zygisk (in `preAppSpecialize` + `dlclose`) and LSPosed (`libimpad_cow.so`),
- *   so mainstream devices need zero `SystemProperties` ART hooks.
- * - Falls back to `SystemProperties` or OEM system-service getters (`OplusFeatureConfigManager`,
- *   `FtDeviceInfo`, `EEBBK`) only when the device/ROM requires them.
+ * - Leaves `Build`, `Settings`, `Pandora`, `SystemProperties`, and `DexKit` untouched on the
+ *   primary path.
+ * - Under Zygisk, mainstream devices update `/dev/__properties__` per-process via COW in
+ *   `preAppSpecialize` and `dlclose` immediately (zero hooks, zero DEX, zero `.so`).
+ * - Under LSPosed (and Zygisk non-mainstream OEM fallback when COW alone isn't sufficient),
+ *   primes `PadUtil`'s static `DeviceType` and `AtomicBoolean` cache fields via pure Java
+ *   reflection — zero ART hooks, zero `libimpad_cow.so` loaded into `/proc/self/maps` or
+ *   `/proc/self/smaps`, covering all brands uniformly.
+ * - Falls back to `PropCowNative` (`libimpad_cow.so`), `SystemProperties`, or OEM system-service
+ *   getters (`OplusFeatureConfigManager`, `FtDeviceInfo`, `EEBBK`) only if `PadUtil`'s layout is
+ *   unavailable.
  */
 internal class QqHooker : AppHooker {
 
@@ -36,6 +40,11 @@ internal class QqHooker : AppHooker {
             "com.tencent.mobileqq",
             "com.tencent.tim",
         )
+        internal val PAD_UTIL_CLASSES = listOf(
+            "com.tencent.common.config.pad.PadUtil",
+            "com.tencent.common.config.PadUtil",
+        )
+        internal const val TABLET_ENUM_NAME = "TABLET"
         internal const val PROP_CHARACTERISTICS = "ro.build.characteristics"
         internal const val PROP_MULTI_DISPLAY_TYPE = "persist.sys.muiltdisplay_type"
         internal const val PROP_ZUI_DEVICE_TYPE = "ro.config.zui.devicetype"
@@ -48,6 +57,55 @@ internal class QqHooker : AppHooker {
 
         internal fun isTargetPackage(packageName: String?): Boolean =
             packageName != null && TARGET_PACKAGES.any { matchesPackageFamily(packageName, it) }
+
+        internal fun resolveTabletEnumConstant(enumType: Class<*>): Any? {
+            if (!enumType.isEnum) return null
+            return enumType.enumConstants?.singleOrNull { (it as? Enum<*>)?.name == TABLET_ENUM_NAME }
+        }
+
+        internal fun primePadUtilClass(padUtilClass: Class<*>): Boolean =
+            runCatching {
+                val staticFields = padUtilClass.declaredFields.filter { Modifier.isStatic(it.modifiers) }
+                val deviceTypeField = staticFields
+                    .filter {
+                        !Modifier.isFinal(it.modifiers) &&
+                            it.type.isEnum &&
+                            resolveTabletEnumConstant(it.type) != null
+                    }
+                    .singleOrNull()
+                    ?: return@runCatching false
+                val initFlagField = staticFields
+                    .filter { it.type == AtomicBoolean::class.java }
+                    .singleOrNull()
+                    ?: return@runCatching false
+                val tabletConstant = resolveTabletEnumConstant(deviceTypeField.type)
+                    ?: return@runCatching false
+
+                deviceTypeField.isAccessible = true
+                initFlagField.isAccessible = true
+
+                // Trigger <clinit> only after confirming the expected static field layout.
+                Class.forName(padUtilClass.name, true, padUtilClass.classLoader)
+
+                val initFlag = initFlagField.get(null) as? AtomicBoolean ?: return@runCatching false
+                synchronized(padUtilClass) {
+                    deviceTypeField.set(null, tabletConstant)
+                    initFlag.set(true)
+                }
+                deviceTypeField.get(null) === tabletConstant && initFlag.get()
+            }.getOrDefault(false)
+
+        internal fun primePadUtil(classLoader: ClassLoader?): String? {
+            if (classLoader == null) return null
+            for (className in PAD_UTIL_CLASSES) {
+                val cls = runCatching { Class.forName(className, false, classLoader) }.getOrNull()
+                    ?: continue
+                if (primePadUtilClass(cls)) {
+                    return className
+                }
+            }
+            return null
+        }
 
         internal fun isTabletCharacteristics(value: String?): Boolean =
             value?.contains(VALUE_TABLET) == true
@@ -136,6 +194,7 @@ internal class QqHooker : AppHooker {
 
     override fun matchesClassLoader(classLoader: ClassLoader?): Boolean =
         classLoader.hasAnyClass(
+            "com.tencent.common.config.pad.PadUtil",
             "com.tencent.common.config.PadUtil",
             "com.tencent.mobileqq.qfix.QFixApplicationImpl",
             "com.tencent.mobileqq.activity.SplashActivity",
@@ -155,6 +214,15 @@ internal class QqHooker : AppHooker {
         }
 
         val hookSysProps = if (ZygiskRuntimeInfo.processName == null) {
+            val primedClass = primePadUtil(param.classLoader)
+            if (primedClass != null) {
+                module.log(
+                    Log.INFO,
+                    TAG,
+                    "QQ zero-hook PadUtil primed (LSPosed, $primedClass, ${processName ?: "unknown"})",
+                )
+                return
+            }
             val cow = PropCowNative.applyPadProperties()
             if (cow.loaded) {
                 evaluateCowAndNeedSysProps(
@@ -174,7 +242,7 @@ internal class QqHooker : AppHooker {
             }
         } else {
             val live = probeLivePropertyStatus(param.classLoader)
-            if (live != null) {
+            val needSysProps = if (live != null) {
                 evaluateCowAndNeedSysProps(
                     module = module,
                     classLoader = param.classLoader,
@@ -185,6 +253,16 @@ internal class QqHooker : AppHooker {
             } else {
                 true
             }
+            val primedClass = primePadUtil(param.classLoader)
+            if (primedClass != null) {
+                module.log(
+                    Log.INFO,
+                    TAG,
+                    "QQ zero-hook PadUtil primed (Zygisk, $primedClass, ${processName ?: "unknown"})",
+                )
+                return
+            }
+            needSysProps
         }
 
         var installedCount = 0
