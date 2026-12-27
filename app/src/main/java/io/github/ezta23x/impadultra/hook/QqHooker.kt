@@ -5,6 +5,9 @@ import android.app.Application
 import android.app.Instrumentation
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.util.Log
 import io.github.ezta23x.impadultra.BuildConfig
 import io.github.ezta23x.impadultra.core.AppHooker
@@ -18,6 +21,7 @@ import io.github.ezta23x.impadultra.core.matchesPackageFamily
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
+import java.lang.ref.WeakReference
 import java.lang.reflect.Modifier
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,10 +34,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   `preAppSpecialize` and `dlclose` immediately (zero hooks, zero DEX, zero `.so`).
  * - Under LSPosed (and Zygisk non-mainstream OEM fallback when COW alone isn't sufficient),
  *   primes `PadUtil`'s static `DeviceType` and `AtomicBoolean` cache fields via pure Java
- *   reflection — zero permanent ART hooks, zero `libimpad_cow.so` loaded into `/proc/self/maps`
+ *   reflection — zero ART/LSPlant hooks, zero `libimpad_cow.so` loaded into `/proc/self/maps`
  *   or `/proc/self/smaps`, covering all brands uniformly. When RFix/Tinker replaces the host
- *   `ClassLoader` during `Application.attachBaseContext`, one-shot startup hooks re-prime the
- *   post-patch `ClassLoader` before QQ initializes and unhook immediately in `finally`.
+ *   `ClassLoader` during `Application.attachBaseContext`, a self-restoring pure-Java `Handler`
+ *   observer on `ShareTinkerLog` / `RFixLog` detects the new `DelegateLastClassLoader` right
+ *   after `NewClassLoaderInjector.doInject()`, immediately restores the original log fences,
+ *   and re-primes `PadUtil` with zero `module.hook()` calls (falling back to one-shot startup
+ *   hooks only if neither log fence is available).
  * - Falls back to `PropCowNative` (`libimpad_cow.so`), `SystemProperties`, or OEM system-service
  *   getters (`OplusFeatureConfigManager`, `FtDeviceInfo`, `EEBBK`) only if `PadUtil`'s layout is
  *   unavailable.
@@ -55,6 +62,10 @@ internal class QqHooker : AppHooker {
         internal const val RFIX_APPLICATION_CLASS = "com.tencent.rfix.loader.app.RFixApplication"
         internal const val RFIX_PROXY_APPLICATION_CLASS = "com.tencent.rfix.loader.app.RFixProxyApplication"
         internal const val TINKER_APPLICATION_CLASS = "com.tencent.tinker.loader.app.TinkerApplication"
+        internal const val SHARE_TINKER_LOG_CLASS = "com.tencent.tinker.loader.shareutil.ShareTinkerLog"
+        internal const val RFIX_LOG_CLASS = "com.tencent.rfix.loader.log.RFixLog"
+        internal const val TINKER_MSG_PRINT_PENDING_LOGS = 4002
+        internal const val RFIX_MSG_PRINT_PENDING_LOGS = 240
         internal const val TABLET_ENUM_NAME = "TABLET"
         internal const val PROP_CHARACTERISTICS = "ro.build.characteristics"
         internal const val PROP_MULTI_DISPLAY_TYPE = "persist.sys.muiltdisplay_type"
@@ -117,6 +128,110 @@ internal class QqHooker : AppHooker {
             }
             return null
         }
+
+        internal fun isLikelyPostPatchClassLoader(
+            candidate: ClassLoader?,
+            initialClassLoader: ClassLoader,
+            moduleClassLoader: ClassLoader? = QqHooker::class.java.classLoader,
+        ): Boolean {
+            if (candidate == null || candidate === initialClassLoader) return false
+            if (candidate === moduleClassLoader) return false
+            if (candidate === ClassLoader.getSystemClassLoader()) return false
+            if (candidate.parent == null) return false
+
+            // Tinker's NewClassLoaderInjector builds a DelegateLastClassLoader whose parent is
+            // the original PathClassLoader (directly on API 31+, or via reflective parent swap on
+            // API 27-30).
+            var ancestor = candidate.parent
+            var depth = 0
+            while (ancestor != null && depth < 4) {
+                if (ancestor === initialClassLoader) return true
+                ancestor = ancestor.parent
+                depth++
+            }
+
+            // Fallback: a custom patch loader that defines PadUtil itself rather than delegating.
+            return PAD_UTIL_CLASSES.any { name ->
+                runCatching { Class.forName(name, false, candidate) }.getOrNull()?.classLoader === candidate
+            }
+        }
+
+        internal interface FenceBinding {
+            fun restore()
+        }
+
+        /**
+         * Wraps `ShareTinkerLog.tinkerLogInlineFenceRef[0]` (`Handler[]`) with a self-restoring
+         * pure-Java `Handler` observer. Uses an array element write (no final-field mutation).
+         */
+        internal fun wrapTinkerLogInlineFence(
+            shareTinkerLogClass: Class<*>,
+            wrapHandler: (original: Handler) -> Handler,
+        ): FenceBinding? =
+            runCatching {
+                val arrayField = shareTinkerLogClass.getDeclaredField("tinkerLogInlineFenceRef").apply {
+                    isAccessible = true
+                }
+                @Suppress("UNCHECKED_CAST")
+                val fenceRef = arrayField.get(null) as? Array<Handler?> ?: return@runCatching null
+                if (fenceRef.isEmpty()) return@runCatching null
+                val original: Handler
+                val wrapper: Handler
+                synchronized(fenceRef) {
+                    val current = fenceRef[0] ?: return@runCatching null
+                    original = current
+                    wrapper = wrapHandler(current)
+                    fenceRef[0] = wrapper
+                }
+                object : FenceBinding {
+                    override fun restore() {
+                        runCatching {
+                            synchronized(fenceRef) {
+                                if (fenceRef[0] === wrapper) {
+                                    fenceRef[0] = original
+                                }
+                            }
+                        }
+                    }
+                }
+            }.getOrNull()
+
+        /**
+         * Wraps `RFixLog.sLogInlineFence` (non-final static `Handler`) with a self-restoring
+         * pure-Java `Handler` observer.
+         */
+        internal fun wrapRFixLogInlineFence(
+            rfixLogClass: Class<*>,
+            wrapHandler: (original: Handler) -> Handler,
+        ): FenceBinding? =
+            runCatching {
+                val fenceField = rfixLogClass.getDeclaredField("sLogInlineFence").apply {
+                    isAccessible = true
+                }
+                if (Modifier.isFinal(fenceField.modifiers)) return@runCatching null
+                val lock = runCatching {
+                    rfixLogClass.getDeclaredField("sLogImplLock").apply { isAccessible = true }.get(null)
+                }.getOrNull() ?: rfixLogClass
+                val original: Handler
+                val wrapper: Handler
+                synchronized(lock) {
+                    val current = fenceField.get(null) as? Handler ?: return@runCatching null
+                    original = current
+                    wrapper = wrapHandler(current)
+                    fenceField.set(null, wrapper)
+                }
+                object : FenceBinding {
+                    override fun restore() {
+                        runCatching {
+                            synchronized(lock) {
+                                if (fenceField.get(null) === wrapper) {
+                                    fenceField.set(null, original)
+                                }
+                            }
+                        }
+                    }
+                }
+            }.getOrNull()
 
         internal fun resolvePostPatchClassLoaders(
             tinkerApp: Any?,
@@ -258,6 +373,7 @@ internal class QqHooker : AppHooker {
             if (primedClass != null) {
                 attachPostPatchPadUtilPrimer(
                     module = module,
+                    packageName = param.packageName,
                     processName = processName,
                     modeLabel = "LSPosed",
                     initialClassLoader = param.classLoader,
@@ -292,6 +408,7 @@ internal class QqHooker : AppHooker {
             if (primedClass != null) {
                 attachPostPatchPadUtilPrimer(
                     module = module,
+                    packageName = param.packageName,
                     processName = processName,
                     modeLabel = "Zygisk",
                     initialClassLoader = param.classLoader,
@@ -314,6 +431,7 @@ internal class QqHooker : AppHooker {
 
     private fun attachPostPatchPadUtilPrimer(
         module: XposedModule,
+        packageName: String?,
         processName: String?,
         modeLabel: String,
         initialClassLoader: ClassLoader,
@@ -332,6 +450,7 @@ internal class QqHooker : AppHooker {
                 candidateLoaders = resolvePostPatchClassLoaders(activeApp, activeApp, activeApp.classLoader),
                 allowCowFallback = allowCowFallback,
                 needSysPropsFallback = needSysPropsFallback,
+                hookless = true,
             )
             return
         }
@@ -350,10 +469,222 @@ internal class QqHooker : AppHooker {
             module.log(
                 Log.INFO,
                 TAG,
-                "QQ zero-hook PadUtil primed ($modeLabel, $initialPrimedClass, sameCl=true, ${processName ?: "unknown"})",
+                "QQ zero-hook PadUtil primed ($modeLabel, $initialPrimedClass, sameCl=true, hookless=true, ${processName ?: "unknown"})",
             )
             return
         }
+
+        // Primary path: pure-Java, zero-LSPlant-hook observation via ShareTinkerLog / RFixLog
+        // inline fence Handlers. LSPosed's HookBridge.unhookMethod never calls lsplant::UnHook,
+        // so avoiding module.hook() entirely eliminates permanent ArtMethod entry-point trampolines
+        // and synthetic LSPHooker dex loaders in QQ processes.
+        val installedFences = installHooklessLogFenceWatcher(
+            module = module,
+            packageName = packageName,
+            processName = processName,
+            modeLabel = modeLabel,
+            initialClassLoader = initialClassLoader,
+            initialPrimedClass = initialPrimedClass,
+            allowCowFallback = allowCowFallback,
+            needSysPropsFallback = needSysPropsFallback,
+        )
+        if (installedFences > 0) {
+            module.log(
+                Log.INFO,
+                TAG,
+                "QQ zero-hook PadUtil primed ($modeLabel, $initialPrimedClass, hooklessFences=$installedFences, ${processName ?: "unknown"})",
+            )
+            return
+        }
+
+        // Fallback path: only reached if a future host removes both ShareTinkerLog and RFixLog
+        // inline fence fields or invokes onPackageReady off a Looper thread.
+        attachPostPatchStartupHooks(
+            module = module,
+            processName = processName,
+            modeLabel = modeLabel,
+            initialClassLoader = initialClassLoader,
+            initialPrimedClass = initialPrimedClass,
+            rfixAppClass = rfixAppClass,
+            rfixProxyClass = rfixProxyClass,
+            tinkerAppClass = tinkerAppClass,
+            allowCowFallback = allowCowFallback,
+            needSysPropsFallback = needSysPropsFallback,
+        )
+    }
+
+    private fun installHooklessLogFenceWatcher(
+        module: XposedModule,
+        packageName: String?,
+        processName: String?,
+        modeLabel: String,
+        initialClassLoader: ClassLoader,
+        initialPrimedClass: String,
+        allowCowFallback: Boolean,
+        needSysPropsFallback: Boolean,
+    ): Int {
+        // TinkerLogInlineFence.<init> calls Handler(), which requires Looper.myLooper() != null.
+        val mainLooper = Looper.getMainLooper() ?: return 0
+        if (Looper.myLooper() == null) return 0
+
+        val completed = AtomicBoolean(false)
+        val bindings = CopyOnWriteArrayList<FenceBinding>()
+
+        fun restoreFences() {
+            // Restore each binding independently so we never nest Tinker/RFix internal locks.
+            val snapshot = bindings.toList()
+            bindings.clear()
+            for (binding in snapshot) {
+                binding.restore()
+            }
+        }
+
+        fun inspectAndFinalize(forceFinish: Boolean) {
+            if (completed.get()) {
+                restoreFences()
+                return
+            }
+            val replaced = readCurrentHostClassLoaders(packageName, initialClassLoader)
+            if (replaced.isNotEmpty()) {
+                if (!completed.compareAndSet(false, true)) return
+                restoreFences()
+                handlePostPatchClassLoaders(
+                    module = module,
+                    processName = processName,
+                    modeLabel = modeLabel,
+                    initialClassLoader = initialClassLoader,
+                    initialPrimedClass = initialPrimedClass,
+                    candidateLoaders = replaced,
+                    allowCowFallback = allowCowFallback,
+                    needSysPropsFallback = needSysPropsFallback,
+                    hookless = true,
+                )
+            } else if (forceFinish) {
+                if (!completed.compareAndSet(false, true)) return
+                restoreFences()
+                handlePostPatchClassLoaders(
+                    module = module,
+                    processName = processName,
+                    modeLabel = modeLabel,
+                    initialClassLoader = initialClassLoader,
+                    initialPrimedClass = initialPrimedClass,
+                    candidateLoaders = listOf(initialClassLoader),
+                    allowCowFallback = allowCowFallback,
+                    needSysPropsFallback = needSysPropsFallback,
+                    hookless = true,
+                )
+            }
+        }
+
+        fun makeObserverHandler(original: Handler, pendingFlushWhat: Int): Handler =
+            object : Handler(mainLooper) {
+                override fun handleMessage(msg: Message) {
+                    runCatching {
+                        val startupFinished = msg.what == pendingFlushWhat ||
+                            currentApplicationOrNull() != null
+                        inspectAndFinalize(forceFinish = startupFinished)
+                    }
+                    original.handleMessage(msg)
+                }
+            }
+
+        runCatching {
+            val tinkerLogClass = Class.forName(SHARE_TINKER_LOG_CLASS, true, initialClassLoader)
+            wrapTinkerLogInlineFence(tinkerLogClass) { original ->
+                makeObserverHandler(original, TINKER_MSG_PRINT_PENDING_LOGS)
+            }?.let { bindings.add(it) }
+        }
+
+        runCatching {
+            val rfixLogClass = Class.forName(RFIX_LOG_CLASS, true, initialClassLoader)
+            wrapRFixLogInlineFence(rfixLogClass) { original ->
+                makeObserverHandler(original, RFIX_MSG_PRINT_PENDING_LOGS)
+            }?.let { bindings.add(it) }
+        }
+
+        val count = bindings.size
+        if (count == 0) return 0
+
+        // Guaranteed cleanup right after ActivityThread.handleBindApplication finishes,
+        // so zero wrapper references linger even when no hot-patch is installed.
+        Handler(mainLooper).post {
+            runCatching { inspectAndFinalize(forceFinish = true) }
+        }
+        return count
+    }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun readCurrentHostClassLoaders(
+        packageName: String?,
+        initialClassLoader: ClassLoader,
+    ): List<ClassLoader> {
+        val result = ArrayList<ClassLoader>(3)
+        fun addIfCandidate(cl: ClassLoader?) {
+            if (cl != null &&
+                isLikelyPostPatchClassLoader(cl, initialClassLoader) &&
+                result.none { it === cl }
+            ) {
+                result.add(cl)
+            }
+        }
+
+        // 1) Public API: NewClassLoaderInjector.doInject sets Thread.contextClassLoader first.
+        addIfCandidate(Thread.currentThread().contextClassLoader)
+
+        // 2) LoadedApk.mClassLoader and currentApplication via ActivityThread (covers background
+        //    log threads and any loader swap that didn't update the calling thread's contextLoader).
+        runCatching {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val at = atClass.getDeclaredMethod("currentActivityThread")
+                .apply { isAccessible = true }
+                .invoke(null)
+            if (at != null) {
+                if (!packageName.isNullOrEmpty()) {
+                    val packages = atClass.getDeclaredField("mPackages")
+                        .apply { isAccessible = true }
+                        .get(at) as? Map<*, *>
+                    val loadedApk = (packages?.get(packageName) as? WeakReference<*>)?.get()
+                    if (loadedApk != null) {
+                        val cl = loadedApk.javaClass.getDeclaredField("mClassLoader")
+                            .apply { isAccessible = true }
+                            .get(loadedApk) as? ClassLoader
+                        addIfCandidate(cl)
+                    }
+                }
+                val app = atClass.getDeclaredMethod("currentApplication")
+                    .apply { isAccessible = true }
+                    .invoke(null) as? Application
+                if (app != null) {
+                    for (loader in resolvePostPatchClassLoaders(app, app, app.classLoader)) {
+                        addIfCandidate(loader)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun currentApplicationOrNull(): Application? =
+        runCatching {
+            val atClass = Class.forName("android.app.ActivityThread")
+            atClass.getDeclaredMethod("currentApplication")
+                .apply { isAccessible = true }
+                .invoke(null) as? Application
+        }.getOrNull()
+
+    private fun attachPostPatchStartupHooks(
+        module: XposedModule,
+        processName: String?,
+        modeLabel: String,
+        initialClassLoader: ClassLoader,
+        initialPrimedClass: String,
+        rfixAppClass: Class<*>?,
+        rfixProxyClass: Class<*>?,
+        tinkerAppClass: Class<*>?,
+        allowCowFallback: Boolean,
+        needSysPropsFallback: Boolean,
+    ) {
 
         val completed = AtomicBoolean(false)
         val handlesLock = Any()
@@ -395,6 +726,7 @@ internal class QqHooker : AppHooker {
                 candidateLoaders = loaders,
                 allowCowFallback = allowCowFallback,
                 needSysPropsFallback = needSysPropsFallback,
+                hookless = false,
             )
         }
 
@@ -550,13 +882,14 @@ internal class QqHooker : AppHooker {
         candidateLoaders: List<ClassLoader>,
         allowCowFallback: Boolean,
         needSysPropsFallback: Boolean,
+        hookless: Boolean = false,
     ) {
         val replacedLoaders = candidateLoaders.filter { it !== initialClassLoader }
         if (replacedLoaders.isEmpty()) {
             module.log(
                 Log.INFO,
                 TAG,
-                "QQ zero-hook PadUtil verified post-patch ($modeLabel, $initialPrimedClass, sameCl=true, ${processName ?: "unknown"})",
+                "QQ zero-hook PadUtil verified post-patch ($modeLabel, $initialPrimedClass, sameCl=true, hookless=$hookless, ${processName ?: "unknown"})",
             )
             return
         }
@@ -578,7 +911,7 @@ internal class QqHooker : AppHooker {
             module.log(
                 Log.INFO,
                 TAG,
-                "QQ zero-hook PadUtil re-primed post-patch ($modeLabel, ${lastPrimedClass ?: initialPrimedClass}, sameCl=false, loader=$loaderNames, ${processName ?: "unknown"})",
+                "QQ zero-hook PadUtil re-primed post-patch ($modeLabel, ${lastPrimedClass ?: initialPrimedClass}, sameCl=false, hookless=$hookless, loader=$loaderNames, ${processName ?: "unknown"})",
             )
         } else {
             module.log(

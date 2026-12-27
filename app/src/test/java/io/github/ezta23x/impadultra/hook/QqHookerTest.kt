@@ -1,12 +1,17 @@
 package io.github.ezta23x.impadultra.hook
 
+import android.os.Handler
+import android.os.Message
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class QqHookerTest {
 
@@ -260,6 +265,133 @@ class QqHookerTest {
         assertTrue(QqHooker.primePadUtilClass(patchedCls))
         assertEquals("TABLET", (patchedTypeField.get(null) as Enum<*>).name)
         assertTrue((patchedInitField.get(null) as AtomicBoolean).get())
+    }
+
+    @Test
+    fun isLikelyPostPatchClassLoader_acceptsDelegateChildAndRejectsUnrelatedLoaders() {
+        val sysLoader = ClassLoader.getSystemClassLoader()
+        val initialLoader = object : ClassLoader(sysLoader) {}
+        val delegatePatchLoader = object : ClassLoader(initialLoader) {}
+        val nestedPatchLoader = object : ClassLoader(delegatePatchLoader) {}
+        val unrelatedLoader = object : ClassLoader(sysLoader) {}
+        val bootLikeLoader = object : ClassLoader(null) {}
+
+        assertFalse(QqHooker.isLikelyPostPatchClassLoader(null, initialLoader))
+        assertFalse(QqHooker.isLikelyPostPatchClassLoader(initialLoader, initialLoader))
+        assertFalse(QqHooker.isLikelyPostPatchClassLoader(sysLoader, initialLoader))
+        assertFalse(QqHooker.isLikelyPostPatchClassLoader(bootLikeLoader, initialLoader))
+        assertFalse(QqHooker.isLikelyPostPatchClassLoader(unrelatedLoader, initialLoader))
+        assertFalse(
+            QqHooker.isLikelyPostPatchClassLoader(
+                candidate = delegatePatchLoader,
+                initialClassLoader = initialLoader,
+                moduleClassLoader = delegatePatchLoader,
+            ),
+        )
+
+        assertTrue(QqHooker.isLikelyPostPatchClassLoader(delegatePatchLoader, initialLoader))
+        assertTrue(QqHooker.isLikelyPostPatchClassLoader(nestedPatchLoader, initialLoader))
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun wrapTinkerLogInlineFence_forwardsMessagesAndRestoresExactOriginal() {
+        val forwardedCount = AtomicInteger(0)
+        val interceptedCount = AtomicInteger(0)
+        val original = object : Handler() {
+            override fun handleMessage(msg: Message) {
+                forwardedCount.incrementAndGet()
+            }
+        }
+        FakeShareTinkerLog.tinkerLogInlineFenceRef[0] = original
+
+        val binding = QqHooker.wrapTinkerLogInlineFence(FakeShareTinkerLog::class.java) { orig ->
+            object : Handler() {
+                override fun handleMessage(msg: Message) {
+                    interceptedCount.incrementAndGet()
+                    orig.handleMessage(msg)
+                }
+            }
+        }
+        assertNotNull(binding)
+        assertNotSame(original, FakeShareTinkerLog.tinkerLogInlineFenceRef[0])
+
+        FakeShareTinkerLog.tinkerLogInlineFenceRef[0]!!.handleMessage(Message())
+        assertEquals(1, interceptedCount.get())
+        assertEquals(1, forwardedCount.get())
+
+        binding!!.restore()
+        assertSame(original, FakeShareTinkerLog.tinkerLogInlineFenceRef[0])
+
+        // If host replaces the fence itself before restore(), restore() must not clobber it.
+        val binding2 = QqHooker.wrapTinkerLogInlineFence(FakeShareTinkerLog::class.java) { orig ->
+            object : Handler() {
+                override fun handleMessage(msg: Message) = orig.handleMessage(msg)
+            }
+        }!!
+        val hostReplacement = object : Handler() {}
+        FakeShareTinkerLog.tinkerLogInlineFenceRef[0] = hostReplacement
+        binding2.restore()
+        assertSame(hostReplacement, FakeShareTinkerLog.tinkerLogInlineFenceRef[0])
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun wrapRFixLogInlineFence_forwardsMessagesAndRestoresExactOriginal() {
+        val forwardedCount = AtomicInteger(0)
+        val interceptedCount = AtomicInteger(0)
+        val original = object : Handler() {
+            override fun handleMessage(msg: Message) {
+                forwardedCount.incrementAndGet()
+            }
+        }
+        FakeRFixLog.sLogInlineFence = original
+
+        val binding = QqHooker.wrapRFixLogInlineFence(FakeRFixLog::class.java) { orig ->
+            object : Handler() {
+                override fun handleMessage(msg: Message) {
+                    interceptedCount.incrementAndGet()
+                    orig.handleMessage(msg)
+                }
+            }
+        }
+        assertNotNull(binding)
+        assertNotSame(original, FakeRFixLog.sLogInlineFence)
+
+        FakeRFixLog.sLogInlineFence!!.handleMessage(Message())
+        assertEquals(1, interceptedCount.get())
+        assertEquals(1, forwardedCount.get())
+
+        binding!!.restore()
+        assertSame(original, FakeRFixLog.sLogInlineFence)
+
+        // Final fence field must be refused cleanly rather than mutated.
+        assertNull(QqHooker.wrapRFixLogInlineFence(FinalRFixLog::class.java) { it })
+    }
+
+    private class FakeShareTinkerLog {
+        companion object {
+            @JvmField
+            val tinkerLogInlineFenceRef: Array<Handler?> = arrayOfNulls(1)
+        }
+    }
+
+    private class FakeRFixLog {
+        companion object {
+            @JvmField
+            val sLogImplLock: Any = Any()
+
+            @JvmField
+            var sLogInlineFence: Handler? = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private class FinalRFixLog {
+        companion object {
+            @JvmField
+            val sLogInlineFence: Handler = object : Handler() {}
+        }
     }
 
     private open class FakeTinkerBase(
