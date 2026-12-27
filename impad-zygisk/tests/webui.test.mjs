@@ -1762,8 +1762,14 @@ test("handleDiagnosticsAction exports structured ZIP to Download when diag_log i
   assert.equal(ui.elements.get("btn-diag").textContent, "下载诊断日志");
   await ui.ctx.handleDiagnosticsAction();
 
-  // Verify collection script security & privacy hygiene
+  // Verify collection script security, privacy hygiene, and enriched diagnostic fields
   assert.ok(collectCmd.includes("users (sanitized)"), "users list must redact nicknames");
+  assert.ok(collectCmd.includes("module_state: active="), "must report module active/pending_update state");
+  assert.ok(collectCmd.includes("page_size="), "must report kernel page size for 16 KiB diagnostics");
+  assert.ok(collectCmd.includes("pad_props: chars="), "must capture OEM tablet/foldable properties");
+  assert.ok(collectCmd.includes("primaryCpuAbi="), "must capture target app version and ABI");
+  assert.ok(collectCmd.includes("KICK_TO_LOGIN|ACCOUNT_KICKED"), "must capture kick events for scoped apps");
+  assert.ok(collectCmd.includes("impad|dexkit|tinker_class|rfix"), "must strictly filter /proc/pid/maps");
   assert.ok(collectCmd.includes('[ -L "$UDIR" ] || [ -L "$BASE" ] || [ -L "$CDIR" ] || [ -L "$DLOG" ]'));
   assert.ok(collectCmd.includes('tail -c "$CAP" "$DLOG"'));
   assert.ok(collectCmd.includes('head -c 16384 "$META"'));

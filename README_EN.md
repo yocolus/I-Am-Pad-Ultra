@@ -67,16 +67,16 @@ Download matching builds from [GitHub Releases](https://github.com/yocolus/I-Am-
 
 ## Notes & Troubleshooting
 
-- **Framework Traces**: In LSPosed mode, QQ, TIM, and Pinduoduo also use the zero-hook path on mainstream devices, though Xposed framework traces themselves cannot be hidden by the module; switch to Zygisk for stricter environments.
-- **Device Compatibility**: Primary testing is performed on Xiaomi devices. OPPO / OnePlus / realme devices rely on OEM system-feature adapters and cannot achieve zero residency. Please report issues on other brands or custom ROMs with logs.
+- **Framework Traces**: In LSPosed mode, QQ, TIM, and Pinduoduo avoid permanent method hooks, though Xposed framework traces themselves cannot be hidden by the module. Recent QQ versions may still trigger delayed session invalidation when injected by LSPosed; prefer Zygisk mode for QQ (uncheck QQ in LSPosed — other apps can coexist cleanly).
+- **Device Compatibility**: Primary testing is performed on Xiaomi devices. OPPO / OnePlus / realme devices rely on OEM fallback adapters and cannot achieve zero residency. Please report issues on other brands or custom ROMs with logs.
 - **Environment Hiding**: Pair with standard hiding tools such as Shamiko, Zygisk Assistant, or HMA if target apps detect Root, mounts, or manager packages.
-- **Reporting Issues**: Submit device model, ROM, mode, app version, and logs via [GitHub Issues](https://github.com/yocolus/I-Am-Pad-Ultra/issues). For cold-start issues in Zygisk mode, toggle **Detailed log** on in WebUI, save, reproduce the issue, then tap **Copy diagnostic info** (turn **Detailed log** back off afterwards).
+- **Reporting Issues**: Submit device model, ROM, mode, app version, and logs via [GitHub Issues](https://github.com/yocolus/I-Am-Pad-Ultra/issues). In Zygisk WebUI, tap **Copy diagnostic info** for quick reports; for cold-start or complex issues, toggle **Detailed log** on, save, reproduce the issue, and tap the switched **Download diagnostic log** button to export a sanitized `.zip` bundle to `Download/` (turn **Detailed log** off afterwards).
 
 ---
 
 ## How It Works
 
-- **QQ / TIM / Pinduoduo**: Both Zygisk and LSPosed modes share process-local `/dev/__properties__` Copy-On-Write (COW) overrides for tablet detection properties so Native and Java reads match with zero method hooks and no DexKit. QQ / TIM automatically fall back to OEM system-feature hooks on OPPO / OnePlus / realme / EEBBK devices, and Pinduoduo falls back to Java property hooks only on ROMs lacking the property slot.
+- **QQ / TIM / Pinduoduo**: On mainstream devices in Zygisk mode, `preAppSpecialize` applies process-local `/dev/__properties__` Copy-On-Write (COW) overrides and immediately unloads via `dlclose` (zero hooks, zero `.so` residency, no DexKit). In LSPosed mode and Zygisk OEM fallback devices, QQ / TIM prime `PadUtil` via reflection (including post-hotpatch re-priming with immediate startup-hook teardown) and fall back to COW or OEM system-feature hooks only if the layout changes; Pinduoduo uses process-local COW in LSPosed mode and falls back to Java property hooks on ROMs lacking the property slot.
 - **WeChat**: Installs hooks after Tinker hot-patch class loading completes, restricting foldable spoofing by call-stack allowlist (falling back gracefully if optional stack anchors are missing on an unknown version) while adapting `:push` reconnection and skipping unrelated subprocesses.
 - **WeCom / DingTalk / Xiaohongshu**: Resolves decision points via direct class lookup or `DexKit`, skipping auxiliary render, sandbox, and crash-reporting processes.
 - **Signature Cache**: Obfuscated method descriptors resolved by `DexKit` are persisted in host `code_cache` using best-effort cross-process file locking with atomic temp-file replacement, automatically invalidating on app or hot-patch updates.
